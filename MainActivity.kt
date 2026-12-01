@@ -31,7 +31,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "LudoAddaAdBridge"
-        private const val TRUSTED_ORIGIN = "https://babujana689-pixel.github.io"
         private const val TRUSTED_GAME_URL = "https://babujana689-pixel.github.io/ludo-kingdom-pro/"
         private const val TRUSTED_PATH_PREFIX = "/ludo-kingdom-pro"
 
@@ -88,8 +87,7 @@ class MainActivity : AppCompatActivity() {
 
         MobileAds.initialize(this) {}
 
-        webView = WebView(this)
-setContentView(webView)
+        webView = findViewById(R.id.webView)
         setupWebView()
         loadRewardedAd()
         webView.loadUrl(TRUSTED_GAME_URL)
@@ -155,6 +153,17 @@ setContentView(webView)
                 } catch (_: Exception) {
                 }
                 return true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (isTrustedGameUrl(url)) {
+                    if (rewardedAd != null) {
+                        notifyWeb("onRewardedAdLoaded", JSONObject().put("ready", true))
+                    } else if (isLoadingAd) {
+                        emitNativeAdStatus("loading")
+                    }
+                }
             }
         }
     }
