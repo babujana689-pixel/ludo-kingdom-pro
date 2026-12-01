@@ -50,6 +50,11 @@ function createDefaultProfile(user) {
   };
 }
 
+function notifyProfileUpdated(profile) {
+  window.currentRoyalProfile = profile;
+  window.dispatchEvent(new CustomEvent("ludo-profile-updated", { detail: profile }));
+}
+
 async function ensurePlayerProfile(user) {
   const userRef = ref(db, `users/${user.uid}`);
   const snap = await get(userRef);
@@ -58,6 +63,7 @@ async function ensurePlayerProfile(user) {
   if (!snap.exists()) {
     const newProfile = createDefaultProfile(user);
     await set(userRef, newProfile);
+    notifyProfileUpdated(newProfile);
     return newProfile;
   }
 
@@ -90,8 +96,17 @@ async function ensurePlayerProfile(user) {
   if (!existing.privacy) patch.privacy = mergedProfile.privacy;
 
   await update(userRef, patch);
+  notifyProfileUpdated(mergedProfile);
   return mergedProfile;
 }
+
+export async function refreshUserProfileAndRewards() {
+  const user = auth?.currentUser || window.currentRoyalUser;
+  if (!user?.uid) return null;
+  return await ensurePlayerProfile(user);
+}
+
+window.refreshUserProfileAndRewards = refreshUserProfileAndRewards;
 
 export async function loginWithGoogle() {
   try {
@@ -139,6 +154,8 @@ export function watchAuthState(callback) {
 
   return onAuthStateChanged(auth, async (user) => {
     if (!user) {
+      window.currentRoyalUser = null;
+      window.currentRoyalProfile = null;
       callback(null, null);
       return;
     }
@@ -148,7 +165,9 @@ export function watchAuthState(callback) {
       callback(user, profile);
     } catch (e) {
       console.error("Profile sync error:", e);
-      callback(user, createDefaultProfile(user));
+      const fallback = createDefaultProfile(user);
+      notifyProfileUpdated(fallback);
+      callback(user, fallback);
     }
   });
 }
