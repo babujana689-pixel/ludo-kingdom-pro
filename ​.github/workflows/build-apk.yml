@@ -41,10 +41,7 @@ jobs:
             cp -f "AndroidManifest.xml" "app/src/main/AndroidManifest.xml"
           fi
 
-          if [ -f "activity_main.xml" ]; then
-            cp -f "activity_main.xml" "app/src/main/res/layout/activity_main.xml"
-          else
-            cat << 'EOF' > app/src/main/res/layout/activity_main.xml
+          cat << 'EOF' > app/src/main/res/layout/activity_main.xml
           <?xml version="1.0" encoding="utf-8"?>
           <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
@@ -57,11 +54,17 @@ jobs:
 
           </FrameLayout>
           EOF
-          fi
 
           if [ -f "MainActivity.kt" ]; then
             sed -i 's/^Package /package /' "MainActivity.kt"
             cp -f "MainActivity.kt" "app/src/main/java/com/ludoaddapro/app/MainActivity.kt"
+            python3 - << 'PYEOF'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/ludoaddapro/app/MainActivity.kt")
+          text = p.read_text(encoding="utf-8")
+          text = text.replace("findViewById(R.id.webView)", "WebView(this)")
+          p.write_text(text, encoding="utf-8")
+          PYEOF
           fi
 
           cat << 'EOF' > gradle.properties
