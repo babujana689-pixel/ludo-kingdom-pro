@@ -88,7 +88,8 @@ class MainActivity : AppCompatActivity() {
 
         MobileAds.initialize(this) {}
 
-        webView = findViewById(R.id.webView)
+        webView = WebView(this)
+setContentView(webView)
         setupWebView()
         loadRewardedAd()
         webView.loadUrl(TRUSTED_GAME_URL)
