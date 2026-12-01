@@ -26,6 +26,25 @@
   rimLight.position.set(-8, 12, -8);
   scene.add(rimLight);
 
+  function bindSafeClick(el, fn) {
+    if (!el || typeof fn !== "function") return;
+    if (el.dataset.royalSafeClickBound === "1") return;
+    el.dataset.royalSafeClickBound = "1";
+    el.addEventListener("click", (e) => {
+      try {
+        fn(e);
+      } catch (err) {
+        console.error("Click error:", err);
+      }
+    });
+  }
+
+  function bindSafeClickById(id, fn) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    bindSafeClick(el, fn);
+  }
+
   // =========================================================
   // ROYAL ARCADE HERO STAGE (3D DICE, CROWN, RINGS & PARTICLES)
   // =========================================================
@@ -377,7 +396,9 @@
     drawRoyalGoldCoin(ctx, w * 0.85, h * 0.71 + Math.cos(time * 1.8 + 1) * 4, coinR * 0.92, coinR * 0.66, 0.35);
   }
 
-  if (window.LudoSound) window.LudoSound.playLobbyMusic();
+  try {
+    if (window.LudoSound) window.LudoSound.playLobbyMusic();
+  } catch (_) {}
 
   // =========================================================
   // 4 PREMIUM GLOSSY 3D DICE WITH ACCURATE 1-6 PIPS (DOTS)
@@ -830,7 +851,7 @@
   ["red", "green", "yellow", "blue"].forEach((color) => {
     const pod = document.getElementById(`hud-${color}`);
     if (!pod) return;
-    pod.addEventListener("click", () => {
+    bindSafeClick(pod, () => {
       if (!isBoardActive || !window.LudoEngine) return;
       const turn = window.LudoEngine.getTurnState();
       if (turn.isAI) return;
@@ -1087,12 +1108,18 @@
     const loader = document.getElementById("royal-auth-loading-screen");
     const msgEl = document.getElementById("royal-auth-loading-msg");
     if (msgEl) msgEl.textContent = msg;
-    if (loader) loader.style.display = "flex";
+    if (loader) {
+      loader.style.display = "flex";
+      loader.style.pointerEvents = "auto";
+    }
   }
 
   function hideAuthLoadingScreen() {
     const loader = document.getElementById("royal-auth-loading-screen");
-    if (loader) loader.style.display = "none";
+    if (loader) {
+      loader.style.display = "none";
+      loader.style.pointerEvents = "none";
+    }
   }
 
   function hideAnyExternalLoginModal() {
@@ -1105,6 +1132,7 @@
       if (txt.includes("continue with google") || txt.includes("play as guest")) {
         el.classList.add("hidden");
         el.style.display = "none";
+        el.style.pointerEvents = "none";
       }
     });
   }
@@ -1123,6 +1151,7 @@
     if (loginEl) {
       loginEl.classList.remove("hidden");
       loginEl.style.display = "flex";
+      loginEl.style.pointerEvents = "auto";
     }
   }
 
@@ -1131,6 +1160,7 @@
     if (loginEl) {
       loginEl.classList.add("hidden");
       loginEl.style.display = "none";
+      loginEl.style.pointerEvents = "none";
     }
     hideAnyExternalLoginModal();
   }
@@ -1422,15 +1452,15 @@
 
   function wireLoginScreenButtons() {
     ensureStartupOverlaysExist();
-    document.getElementById("btn-auth-google")?.addEventListener("click", () => {
+    bindSafeClickById("btn-auth-google", () => {
       if (window.LudoSound) window.LudoSound.click();
       handleSignInWithProvider("google");
     });
-    document.getElementById("btn-auth-facebook")?.addEventListener("click", () => {
+    bindSafeClickById("btn-auth-facebook", () => {
       if (window.LudoSound) window.LudoSound.click();
       handleSignInWithProvider("facebook");
     });
-    document.getElementById("btn-auth-guest")?.addEventListener("click", () => {
+    bindSafeClickById("btn-auth-guest", () => {
       if (window.LudoSound) window.LudoSound.click();
       handleGuestSignIn();
     });
@@ -1442,15 +1472,11 @@
       if (window.LudoSound) window.LudoSound.click();
       openOfflineModeFromLogin();
     };
-    document.getElementById("btn-auth-offline-only")?.addEventListener("click", handleOfflineSetupFromLogin, true);
-    document.addEventListener("click", (e) => {
-      const target = e.target.closest("button, a, [role='button']");
-      if (!target) return;
-      const txt = String(target.textContent || "").toLowerCase().replace(/\s+/g, " ").trim();
-      if (target.id === "btn-auth-offline-only" || txt.includes("play offline without account")) {
-        handleOfflineSetupFromLogin(e);
-      }
-    }, true);
+    const offlineOnlyBtn = document.getElementById("btn-auth-offline-only");
+    if (offlineOnlyBtn && offlineOnlyBtn.dataset.royalOfflineBound !== "1") {
+      offlineOnlyBtn.dataset.royalOfflineBound = "1";
+      offlineOnlyBtn.addEventListener("click", handleOfflineSetupFromLogin, true);
+    }
   }
 
   wireLoginScreenButtons();
@@ -1632,7 +1658,11 @@
       modalBody.innerHTML = html;
       forceModalScrollTop(modalBody);
     }
-    modalOverlay?.classList.remove("hidden");
+    if (modalOverlay) {
+      modalOverlay.classList.remove("hidden");
+      modalOverlay.style.display = "flex";
+      modalOverlay.style.pointerEvents = "auto";
+    }
   }
 
   function closeModal(skipMusicRestore = false) {
@@ -1655,7 +1685,11 @@
     const closeBtn = document.getElementById("btn-close-modal");
     if (modalHeader) modalHeader.style.display = "";
     if (closeBtn) closeBtn.style.display = "";
-    modalOverlay?.classList.add("hidden");
+    if (modalOverlay) {
+      modalOverlay.classList.add("hidden");
+      modalOverlay.style.display = "none";
+      modalOverlay.style.pointerEvents = "none";
+    }
     if (!skipMusicRestore && window.LudoSound) {
       if (isBoardActive) window.LudoSound.playBoardMusic();
       else window.LudoSound.playLobbyMusic();
@@ -1940,10 +1974,17 @@
     }
   }
 
-  document.getElementById("btn-close-modal")?.addEventListener("click", () => {
+  bindSafeClickById("btn-close-modal", () => {
     if (window.LudoSound) window.LudoSound.click();
     closeModal(false);
   });
+
+  if (modalOverlay && modalOverlay.dataset.royalOverlayBound !== "1") {
+    modalOverlay.dataset.royalOverlayBound = "1";
+    modalOverlay.addEventListener("click", (e) => {
+      if (e.target === modalOverlay) closeModal(false);
+    });
+  }
 
   function openOfflineSetupModal() {
     if (window.LudoSound) window.LudoSound.playSetupMusic();
@@ -2087,25 +2128,8 @@
 
   window.openOfflineSetupModal = openOfflineSetupModal;
 
-  document.getElementById("btn-offline-ludo")?.addEventListener("click", openOfflineSetupModal);
-  document.getElementById("btn-play-offline")?.addEventListener("click", openOfflineSetupModal);
-
-  document.addEventListener("click", (e) => {
-    if (e.target.closest("#modal-overlay, #royal-login-screen")) return;
-    const triggerEl = e.target.closest("button, a, [role='button'], .mode-card, .lobby-btn");
-    if (!triggerEl) return;
-    const idOrAttr = `${triggerEl.id || ""} ${triggerEl.dataset?.mode || ""} ${triggerEl.dataset?.action || ""}`.toLowerCase();
-    const labelText = String(triggerEl.textContent || "").toLowerCase().replace(/\s+/g, " ").trim();
-    if (
-      idOrAttr.includes("offline-ludo") ||
-      idOrAttr.includes("offline_ludo") ||
-      labelText.includes("offline ludo")
-    ) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      openOfflineSetupModal();
-    }
-  }, true);
+  bindSafeClickById("btn-offline-ludo", openOfflineSetupModal);
+  bindSafeClickById("btn-play-offline", openOfflineSetupModal);
 
   const privateChatState = {
     selectedPeerUid: "",
@@ -2506,7 +2530,7 @@
     });
   }
 
-  document.getElementById("nav-friends")?.addEventListener("click", openFriendsCenterModal);
+  bindSafeClickById("nav-friends", openFriendsCenterModal);
 
   function bindPrivateChatRealtimeListeners() {
     const api = window.LudoTextChat;
@@ -3624,7 +3648,7 @@
     }
   });
 
-  document.getElementById("top-profile-card")?.addEventListener("click", openPlayerProfileModal);
+  bindSafeClickById("top-profile-card", openPlayerProfileModal);
 
   function openAudioSettingsModal() {
     let current = loadPlayerAudioSettings();
@@ -3818,18 +3842,18 @@
     });
   }
 
-  document.getElementById("btn-settings")?.addEventListener("click", openAudioSettingsModal);
-  document.getElementById("btn-ingame-audio")?.addEventListener("click", () => {
+  bindSafeClickById("btn-settings", openAudioSettingsModal);
+  bindSafeClickById("btn-ingame-audio", () => {
     if (window.LudoSound) window.LudoSound.click();
     toggleBoardQuickMute();
   });
-  document.getElementById("btn-board-chat")?.addEventListener("click", () => {
+  bindSafeClickById("btn-board-chat", () => {
     if (isOfflineStandaloneMode) return;
     if (window.LudoSound) window.LudoSound.click();
     openPrivateChatModal();
   });
 
-  document.getElementById("btn-exit-match")?.addEventListener("click", () => {
+  bindSafeClickById("btn-exit-match", () => {
     if (window.LudoSound) window.LudoSound.click();
     const activeMeta = window.__activeGoldMatchMeta;
     window.__activeGoldMatchMeta = null;
@@ -3851,7 +3875,7 @@
     exitToLobby();
   });
 
-  document.getElementById("btn-play-online")?.addEventListener("click", async () => {
+  bindSafeClickById("btn-play-online", async () => {
     if (window.LudoSound) window.LudoSound.click();
     const balRes = window.LudoGoldMatch?.fetchVerifiedFirebaseGoldBalance
       ? await window.LudoGoldMatch.fetchVerifiedFirebaseGoldBalance()
@@ -4996,7 +5020,7 @@
     });
   }
 
-  document.getElementById("btn-private-room")?.addEventListener("click", openPrivateRoomMenuModal);
+  bindSafeClickById("btn-private-room", openPrivateRoomMenuModal);
 
   function openPublicVoiceLoungeModal() {
     if (window.LudoSound) window.LudoSound.click();
@@ -5450,9 +5474,9 @@
     };
   }
 
-  document.getElementById("btn-voice-room")?.addEventListener("click", openPublicVoiceLoungeModal);
+  bindSafeClickById("btn-voice-room", openPublicVoiceLoungeModal);
 
-  document.getElementById("nav-home")?.addEventListener("click", () => {
+  bindSafeClickById("nav-home", () => {
     if (window.LudoSound) window.LudoSound.click();
     closeModal(false);
     showToast("🏠 LUDO ADDA Home");
@@ -5477,23 +5501,10 @@
     );
   }
 
-  document.getElementById("nav-skin-shop")?.addEventListener("click", openSkinShopComingSoonModal);
+  bindSafeClickById("nav-skin-shop", openSkinShopComingSoonModal);
   document.querySelectorAll('[data-nav="skin-shop"], [data-tab="skin-shop"]').forEach((el) => {
-    el.addEventListener("click", openSkinShopComingSoonModal);
+    bindSafeClick(el, openSkinShopComingSoonModal);
   });
-
-  document.addEventListener("click", (e) => {
-    if (e.target.closest("#modal-overlay")) return;
-    const triggerEl = e.target.closest("button, a, [role='button'], .nav-item, .bottom-nav-item, .tab-btn");
-    if (!triggerEl) return;
-    const idOrAttr = `${triggerEl.id || ""} ${triggerEl.dataset?.nav || ""} ${triggerEl.dataset?.tab || ""}`.toLowerCase();
-    const labelText = String(triggerEl.textContent || "").toLowerCase().trim();
-    if (idOrAttr.includes("skin-shop") || idOrAttr.includes("skinshop") || labelText === "skin shop") {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      openSkinShopComingSoonModal();
-    }
-  }, true);
 
   // =========================================================
   // GOLD TOP-UP PACKAGES & MEMBERSHIP (PAYMENT COMING SOON)
@@ -5875,7 +5886,7 @@
     }
   }
 
-  document.getElementById("nav-game-rooms")?.addEventListener("click", openGameRoomsAndTopUpModal);
+  bindSafeClickById("nav-game-rooms", openGameRoomsAndTopUpModal);
 
   // =========================================================
   // PART 6: EVENTS SECTION (DAILY, WEEKLY, SPECIAL - COMING SOON)
@@ -5923,7 +5934,7 @@
     });
   }
 
-  document.getElementById("btn-events")?.addEventListener("click", openRoyalEventsModal);
+  bindSafeClickById("btn-events", openRoyalEventsModal);
 
   window.addEventListener("ludo-events-updated", () => {
     if (modalOverlay && !modalOverlay.classList.contains("hidden") && document.getElementById("royal-events-section")) {
@@ -6102,7 +6113,7 @@
     });
   }
 
-  document.getElementById("btn-alerts")?.addEventListener("click", openAlertsCenterModal);
+  bindSafeClickById("btn-alerts", openAlertsCenterModal);
 
   window.addEventListener("ludo-notifications-updated", () => {
     if (modalOverlay && !modalOverlay.classList.contains("hidden") && document.getElementById("royal-alerts-center")) {
@@ -6110,7 +6121,7 @@
     }
   });
 
-  document.getElementById("nav-chats")?.addEventListener("click", () => {
+  bindSafeClickById("nav-chats", () => {
     if (window.LudoSound) window.LudoSound.click();
     openPrivateChatModal();
   });
@@ -6562,7 +6573,7 @@
     });
   }
 
-  document.getElementById("btn-daily")?.addEventListener("click", openDailyRewardsCenterModal);
+  bindSafeClickById("btn-daily", openDailyRewardsCenterModal);
 
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -6704,6 +6715,10 @@
   }
 
   function openAdsCenterModal() {
+    if (typeof window.openAdsCenterModal === "function" && window.openAdsCenterModal !== openAdsCenterModal) {
+      window.openAdsCenterModal();
+      return;
+    }
     if (window.LudoSound) window.LudoSound.click();
     const uid = getCurrentUserIdSafe();
     const count = uid ? Math.min(20, Math.max(0, Number(getCompletedAdsFromProfile()) || 0)) : 0;
@@ -6722,7 +6737,7 @@
     }
   }
 
-  document.getElementById("btn-ads")?.addEventListener("click", openAdsCenterModal);
+  bindSafeClickById("btn-ads", openAdsCenterModal);
 
   function handleWatchRewardedAdClick(buttonEl) {
     const uid = getCurrentUserIdSafe();
@@ -6912,6 +6927,7 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     });
   }
 }
+
 // =========================================================
 // SAFE SOUND & SCREEN MUSIC SYNC PATCH (FOR EXISTING main.js)
 // =========================================================
@@ -6959,7 +6975,6 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     s.playLobbyMusic?.();
   }
 
-  // Trigger popupOpen / popupClose SFX cleanly without restarting same music
   let lastModalOpenState = false;
   const modalObserver = new MutationObserver(() => {
     const overlay = document.getElementById("modal-overlay");
@@ -6997,71 +7012,75 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     routeMusicByState();
   });
 
-  // Ensure Settings sliders & toggles sync with LudoSound & LocalStorage
-  document.getElementById("btn-settings")?.addEventListener("click", () => {
-    setTimeout(() => {
-      const s = snd();
-      if (!s || typeof s.getSettings !== "function") return;
-      const cfg = s.getSettings();
+  const settingsSyncBtn = document.getElementById("btn-settings");
+  if (settingsSyncBtn && settingsSyncBtn.dataset.royalSettingsSyncBound !== "1") {
+    settingsSyncBtn.dataset.royalSettingsSyncBound = "1";
+    settingsSyncBtn.addEventListener("click", () => {
+      setTimeout(() => {
+        const s = snd();
+        if (!s || typeof s.getSettings !== "function") return;
+        const cfg = s.getSettings();
 
-      const bgmBtn = document.getElementById("toggle-bgm-btn");
-      const sfxBtn = document.getElementById("toggle-sfx-btn");
-      const bgmSlider = document.getElementById("slider-bgm-vol");
-      const sfxSlider = document.getElementById("slider-sfx-vol");
-      const bgmLabel = document.getElementById("label-bgm-vol");
-      const sfxLabel = document.getElementById("label-sfx-vol");
+        const bgmBtn = document.getElementById("toggle-bgm-btn");
+        const sfxBtn = document.getElementById("toggle-sfx-btn");
+        const bgmSlider = document.getElementById("slider-bgm-vol");
+        const sfxSlider = document.getElementById("slider-sfx-vol");
+        const bgmLabel = document.getElementById("label-bgm-vol");
+        const sfxLabel = document.getElementById("label-sfx-vol");
 
-      if (bgmBtn) {
-        bgmBtn.textContent = cfg.musicEnabled ? "ON" : "OFF";
-        bgmBtn.className = `toggle-pill-btn ${cfg.musicEnabled ? "on" : "off"}`;
-        bgmBtn.onclick = () => {
-          const next = !Boolean(s.getSettings().musicEnabled);
-          s.setMusicEnabled(next);
-          bgmBtn.textContent = next ? "ON" : "OFF";
-          bgmBtn.className = `toggle-pill-btn ${next ? "on" : "off"}`;
-          s.click?.();
-        };
-      }
+        if (bgmBtn) {
+          bgmBtn.textContent = cfg.musicEnabled ? "ON" : "OFF";
+          bgmBtn.className = `toggle-pill-btn ${cfg.musicEnabled ? "on" : "off"}`;
+          bgmBtn.onclick = () => {
+            const next = !Boolean(s.getSettings().musicEnabled);
+            s.setMusicEnabled(next);
+            bgmBtn.textContent = next ? "ON" : "OFF";
+            bgmBtn.className = `toggle-pill-btn ${next ? "on" : "off"}`;
+            s.click?.();
+          };
+        }
 
-      if (sfxBtn) {
-        sfxBtn.textContent = cfg.sfxEnabled ? "ON" : "OFF";
-        sfxBtn.className = `toggle-pill-btn ${cfg.sfxEnabled ? "on" : "off"}`;
-        sfxBtn.onclick = () => {
-          const next = !Boolean(s.getSettings().sfxEnabled);
-          s.setSfxEnabled(next);
-          sfxBtn.textContent = next ? "ON" : "OFF";
-          sfxBtn.className = `toggle-pill-btn ${next ? "on" : "off"}`;
-          if (next) s.click?.();
-        };
-      }
+        if (sfxBtn) {
+          sfxBtn.textContent = cfg.sfxEnabled ? "ON" : "OFF";
+          sfxBtn.className = `toggle-pill-btn ${cfg.sfxEnabled ? "on" : "off"}`;
+          sfxBtn.onclick = () => {
+            const next = !Boolean(s.getSettings().sfxEnabled);
+            s.setSfxEnabled(next);
+            sfxBtn.textContent = next ? "ON" : "OFF";
+            sfxBtn.className = `toggle-pill-btn ${next ? "on" : "off"}`;
+            if (next) s.click?.();
+          };
+        }
 
-      if (bgmSlider) {
-        const pct = Math.round((cfg.musicVolume ?? 0.36) * 100);
-        bgmSlider.value = String(pct);
-        if (bgmLabel) bgmLabel.textContent = `${pct}%`;
-        bgmSlider.oninput = (e) => {
-          const val = Math.min(100, Math.max(0, Number(e.target.value) || 0));
-          if (bgmLabel) bgmLabel.textContent = `${val}%`;
-          s.setMusicVolume(val / 100);
-        };
-      }
+        if (bgmSlider) {
+          const pct = Math.round((cfg.musicVolume ?? 0.36) * 100);
+          bgmSlider.value = String(pct);
+          if (bgmLabel) bgmLabel.textContent = `${pct}%`;
+          bgmSlider.oninput = (e) => {
+            const val = Math.min(100, Math.max(0, Number(e.target.value) || 0));
+            if (bgmLabel) bgmLabel.textContent = `${val}%`;
+            s.setMusicVolume(val / 100);
+          };
+        }
 
-      if (sfxSlider) {
-        const pct = Math.round((cfg.sfxVolume ?? 0.85) * 100);
-        sfxSlider.value = String(pct);
-        if (sfxLabel) sfxLabel.textContent = `${pct}%`;
-        sfxSlider.oninput = (e) => {
-          const val = Math.min(100, Math.max(0, Number(e.target.value) || 0));
-          if (sfxLabel) sfxLabel.textContent = `${val}%`;
-          s.setSfxVolume(val / 100);
-          s.click?.();
-        };
-      }
-    }, 30);
-  });
+        if (sfxSlider) {
+          const pct = Math.round((cfg.sfxVolume ?? 0.85) * 100);
+          sfxSlider.value = String(pct);
+          if (sfxLabel) sfxLabel.textContent = `${pct}%`;
+          sfxSlider.oninput = (e) => {
+            const val = Math.min(100, Math.max(0, Number(e.target.value) || 0));
+            if (sfxLabel) sfxLabel.textContent = `${val}%`;
+            s.setSfxVolume(val / 100);
+            s.click?.();
+          };
+        }
+      }, 30);
+    });
+  }
 
   setTimeout(routeMusicByState, 120);
 })();
+
 // =========================================================
 // LUDO ADDA PRO — ADS CENTER MODAL & LIVE SYNC BRIDGE
 // =========================================================
@@ -7083,8 +7102,10 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     return `<div class="ac-status-msg">Ads Center is loading...</div>`;
   }
 
-  async function openAdsCenterModal() {
-    window.LudoSound?.click?.();
+  async function openAdsCenterModalBridge() {
+    try {
+      window.LudoSound?.click?.();
+    } catch (_) {}
 
     const modalOverlay = document.getElementById("modal-overlay");
     const modalTitle = document.getElementById("modal-title");
@@ -7099,6 +7120,7 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     if (modalOverlay) {
       modalOverlay.classList.remove("hidden");
       modalOverlay.style.display = "flex";
+      modalOverlay.style.pointerEvents = "auto";
     }
 
     window.LudoAdsCenter?.bindAdsCenterButton?.();
@@ -7114,20 +7136,7 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     }
   }
 
-  window.openAdsCenterModal = openAdsCenterModal;
-
-  const adsBtn = document.getElementById("btn-ads");
-  if (adsBtn) {
-    adsBtn.addEventListener(
-      "click",
-      (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        openAdsCenterModal();
-      },
-      true
-    );
-  }
+  window.openAdsCenterModal = openAdsCenterModalBridge;
 
   window.addEventListener("ludo-profile-updated", () => {
     const uid = getUidSafe();
@@ -7143,23 +7152,26 @@ function syncOfflineSetupSelectionUi(modalBodyEl, selectedModeKey, slotRolesObj)
     }
   });
 })();
+
 // =========================================================
 // BANNER (APPROPRIATE SCREEN) & INTERSTITIAL (BREAKS ONLY)
 // =========================================================
 (function () {
   function syncBannerForCurrentScreen() {
     const hudActive = Boolean(document.getElementById("game-hud")?.classList.contains("active"));
-    // Show banner on lobby/menu screens; keep active gameplay board clean
     window.LudoAdsCenter?.setBannerAdPlacement?.("lobby_footer", !hudActive);
   }
 
-  // Trigger interstitial only when exiting a finished/abandoned match back to lobby
-  document.getElementById("btn-exit-match")?.addEventListener("click", () => {
-    setTimeout(() => {
-      window.LudoAdsCenter?.triggerInterstitialOnBreak?.("match_exit_break");
-      syncBannerForCurrentScreen();
-    }, 150);
-  });
+  const exitBreakBtn = document.getElementById("btn-exit-match");
+  if (exitBreakBtn && exitBreakBtn.dataset.royalBreakBound !== "1") {
+    exitBreakBtn.dataset.royalBreakBound = "1";
+    exitBreakBtn.addEventListener("click", () => {
+      setTimeout(() => {
+        window.LudoAdsCenter?.triggerInterstitialOnBreak?.("match_exit_break");
+        syncBannerForCurrentScreen();
+      }, 150);
+    });
+  }
 
   setInterval(syncBannerForCurrentScreen, 800);
 })();
