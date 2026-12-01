@@ -54,7 +54,7 @@ async function getAdMobPublicKeys(forceRefresh = false) {
  */
 async function verifyAdMobSsvSignature(queryObj) {
   const signature = String(queryObj.signature || "").trim();
-  const keyId = queryObj.key_id;
+  const keyId = queryObj.key_id !== undefined ? String(queryObj.key_id).trim() : "";
 
   if (!signature) {
     return { valid: false, reason: "Missing signature parameter" };
@@ -77,14 +77,13 @@ async function verifyAdMobSsvSignature(queryObj) {
   }
 
   let keys = await getAdMobPublicKeys(false);
-  if (keyId !== undefined && !keys.some((k) => String(k.keyId) === String(keyId))) {
+  if (keyId && !keys.some((k) => String(k.keyId) === keyId)) {
     keys = await getAdMobPublicKeys(true);
   }
 
-  const candidates =
-    keyId !== undefined
-      ? keys.filter((k) => String(k.keyId) === String(keyId))
-      : keys;
+  const candidates = keyId
+    ? keys.filter((k) => String(k.keyId) === keyId)
+    : keys;
 
   for (const keyItem of candidates) {
     if (!keyItem?.pem) continue;
@@ -110,10 +109,14 @@ async function verifyAdMobSsvSignature(queryObj) {
 }
 
 function extractUidFromRequest(queryObj, bodyObj) {
-  const directUserId = String(queryObj.user_id || bodyObj?.userId || "").trim();
+  const directUserId = String(
+    queryObj.user_id || bodyObj?.user_id || bodyObj?.userId || ""
+  ).trim();
   if (directUserId) return directUserId;
 
-  const rawCustom = String(queryObj.custom_data || bodyObj?.customData || "").trim();
+  const rawCustom = String(
+    queryObj.custom_data || bodyObj?.custom_data || bodyObj?.customData || ""
+  ).trim();
   if (!rawCustom) return "";
 
   try {
@@ -122,7 +125,6 @@ function extractUidFromRequest(queryObj, bodyObj) {
       return parsed.uid.trim();
     }
   } catch (_) {
-    // Plain string custom_data fallback if formatted as uid:...
     if (rawCustom.startsWith("uid:")) {
       return rawCustom.slice(4).trim();
     }
@@ -132,10 +134,12 @@ function extractUidFromRequest(queryObj, bodyObj) {
 }
 
 function extractTransactionId(queryObj, bodyObj) {
-  const txId = String(
-    queryObj.transaction_id || bodyObj?.transactionId || ""
+  return String(
+    queryObj.transaction_id ||
+      bodyObj?.transaction_id ||
+      bodyObj?.transactionId ||
+      ""
   ).trim();
-  return txId;
 }
 
 exports.admobSsvReward = onRequest(async (req, res) => {
@@ -179,15 +183,15 @@ exports.admobSsvReward = onRequest(async (req, res) => {
     const txResult = await txRef.transaction((currentTx) => {
       if (currentTx !== null) {
         duplicateTx = true;
-        return; // Abort transaction
+        return;
       }
       return {
         transactionId,
         uid,
-        adNetwork: String(queryObj.ad_network || ""),
-        adUnit: String(queryObj.ad_unit || ""),
-        rewardItem: String(queryObj.reward_item || ""),
-        rewardAmount: Number(queryObj.reward_amount || 0),
+        adNetwork: String(queryObj.ad_network || bodyObj?.ad_network || ""),
+        adUnit: String(queryObj.ad_unit || bodyObj?.ad_unit || ""),
+        rewardItem: String(queryObj.reward_item || bodyObj?.reward_item || ""),
+        rewardAmount: Number(queryObj.reward_amount || bodyObj?.reward_amount || 0),
         processedAt: admin.database.ServerValue.TIMESTAMP
       };
     });
@@ -247,15 +251,12 @@ exports.admobSsvReward = onRequest(async (req, res) => {
       let claimed10Now = false;
       let claimed20Now = false;
 
-      // Milestone 1: 10 verified ads -> +250 Coins (once)
       if (nextAds >= 10 && !ads10Claimed) {
         ads10Claimed = true;
         claimed10Now = true;
         coins += 250;
       }
 
-      // Milestone 2: 20 verified ads -> +250 Coins + 20 Diamonds (once)
-      // Total across 20 ads = 500 Coins + 20 Diamonds
       if (nextAds >= 20 && !ads20Claimed) {
         ads20Claimed = true;
         claimed20Now = true;
