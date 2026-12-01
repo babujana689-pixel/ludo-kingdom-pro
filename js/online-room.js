@@ -34,7 +34,7 @@ function generateRoomCode() {
 
 // বর্তমান ইউজারের তথ্য সংগ্রহ (শুধুমাত্র সত্যিকারের প্রোফাইল তথ্য)
 function getCurrentPlayerInfo() {
-  const user = auth.currentUser;
+  const user = auth?.currentUser || window.auth?.currentUser;
   const profile = window.currentRoyalProfile;
   if (!user) return null;
   return {
@@ -94,6 +94,7 @@ export async function createPrivateRoom(maxPlayers = 4) {
 
   activeRoomId = roomCode;
   activeRoomRef = roomRef;
+  window.activeOnlineRoom = payload;
   return payload;
 }
 
@@ -118,7 +119,8 @@ export async function joinPrivateRoom(roomCodeInput) {
       throw new Error("This room is already full or in progress.");
     }
     const colors = room.maxPlayers === 2 ? COLOR_ORDER_2P : COLOR_ORDER_4P;
-    const assignedColor = colors[currentCount] || "blue";
+    const usedColors = new Set(Object.values(players).map((p) => p?.color).filter(Boolean));
+    const assignedColor = colors.find((c) => !usedColors.has(c)) || colors[currentCount] || "blue";
 
     await update(ref(db, `rooms/${roomCode}/players/${me.uid}`), {
       ...me,
@@ -131,7 +133,119 @@ export async function joinPrivateRoom(roomCodeInput) {
   activeRoomId = roomCode;
   activeRoomRef = roomRef;
   const updatedSnap = await get(roomRef);
-  return updatedSnap.val();
+  const updatedRoom = updatedSnap.val();
+  window.activeOnlineRoom = updatedRoom;
+  return updatedRoom;
+}
+
+// প্রাইভেট রুমের Ready স্ট্যাটাস টগল করা
+export async function togglePrivateRoomReady(roomCodeInput) {
+  const user = auth?.currentUser || window.auth?.currentUser;
+  const code = String(roomCodeInput || activeRoomId || "").trim().toUpperCase();
+  if (!user || !code) throw new Error("Room or sign-in missing.");
+
+  const playerRef = ref(db, `rooms/${code}/players/${user.uid}`);
+  const snap = await get(playerRef);
+  if (!snap.exists()) throw new Error("You are not in this room.");
+
+  const nextReady = !Boolean(snap.val()?.ready);
+  await update(playerRef, {
+    ready: nextReady,
+    readyAt: Date.now()
+  });
+  return nextReady;
+}
+
+// প্লেয়ার প্রাইভেট রুম থেকে বের হলে স্লট পরিষ্কার ও Host Transfer / Room Cleanup
+export async function leavePrivateRoom(roomCodeInput) {
+  const user = auth?.currentUser || window.auth?.currentUser;
+  const code = String(roomCodeInput || activeRoomId || "").trim().toUpperCase();
+
+  if (code) {
+    const listenerEntry = roomListeners.get(code);
+    if (listenerEntry) {
+      off(listenerEntry.roomRef, "value", listenerEntry.listener);
+      roomListeners.delete(code);
+    }
+
+    if (user?.uid) {
+      const roomRef = ref(db, `rooms/${code}`);
+      const snap = await get(roomRef).catch(() => null);
+      if (snap && snap.exists()) {
+        const roomData = snap.val();
+        const playersObj = { ...(roomData.players || {}) };
+        const wasHost = roomData.hostUid === user.uid || playersObj[user.uid]?.isHost;
+        delete playersObj[user.uid];
+
+        const remainingList = Object.values(playersObj)
+          .filter((p) => p && p.uid)
+          .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+
+        if (remainingList.length === 0) {
+          await remove(roomRef).catch(() => {});
+        } else if (wasHost) {
+          const nextHost = remainingList[0];
+          playersObj[nextHost.uid] = {
+            ...nextHost,
+            isHost: true
+          };
+          const updates = {
+            players: playersObj,
+            hostUid: nextHost.uid,
+            updatedAt: Date.now()
+          };
+          if (roomData.turnColor && !Object.values(playersObj).some((p) => p.color === roomData.turnColor)) {
+            updates.turnColor = nextHost.color || "red";
+          }
+          await update(roomRef, updates).catch(() => {});
+        } else {
+          await remove(ref(db, `rooms/${code}/players/${user.uid}`)).catch(() => {});
+        }
+      }
+    }
+  }
+
+  if (activeRoomId === code) {
+    activeRoomId = null;
+    activeRoomRef = null;
+    window.activeOnlineRoom = null;
+  }
+}
+
+// Host সব প্লেয়ার জয়েন ও Ready থাকলে প্রাইভেট রুমের গেম শুরু করবে
+export async function startPrivateRoomGame(roomCodeInput) {
+  const user = auth?.currentUser || window.auth?.currentUser;
+  const code = String(roomCodeInput || activeRoomId || "").trim().toUpperCase();
+  if (!user || !code) throw new Error("Room not found.");
+
+  const roomRef = ref(db, `rooms/${code}`);
+  const snap = await get(roomRef);
+  if (!snap.exists()) throw new Error("Room no longer exists.");
+
+  const roomData = snap.val();
+  if (roomData.hostUid !== user.uid) {
+    throw new Error("Only the Room Host can start the game.");
+  }
+
+  const requiredCount = roomData.maxPlayers === 2 ? 2 : 4;
+  const playersList = getMatchedPlayersList(roomData);
+  if (playersList.length < requiredCount) {
+    throw new Error(`Waiting for players (${playersList.length}/${requiredCount} joined).`);
+  }
+
+  const notReadyPlayers = playersList.filter((p) => !p.isHost && !p.ready);
+  if (notReadyPlayers.length > 0) {
+    throw new Error("All players must press READY before starting.");
+  }
+
+  await update(roomRef, {
+    status: "playing",
+    startedAt: Date.now(),
+    turnColor: roomData.turnColor || playersList[0]?.color || "red"
+  });
+
+  const freshSnap = await get(roomRef);
+  return freshSnap.val();
 }
 
 // ম্যাচমেকিং কিউ বা রুম বাতিল করা
@@ -141,6 +255,10 @@ export async function cancelMatchmaking() {
 
 // পাবলিক অনলাইন ম্যাচমেকিং (2P বা 4P — শুধুমাত্র সত্যিকারের প্লেয়ার ও State অনুযায়ী)
 export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
+  if (!db) {
+    throw new Error("Firebase database is not connected.");
+  }
+
   const me = getCurrentPlayerInfo();
   if (!me) {
     throw new Error("Please sign in first (Google, Facebook, or Guest).");
@@ -149,7 +267,6 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
   const targetCount = maxPlayers === 4 ? 4 : 2;
   let hasEmittedMatchFound = false;
 
-  // পূর্বের কোনো অসম্পূর্ণ কিউ বা লিসেনার থাকলে পরিষ্কার করা
   await leaveOnlineRoom();
 
   const queuePath = `matchmaking/${targetCount}p`;
@@ -175,6 +292,7 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
       maxPlayers: targetCount,
       matchedPlayers
     };
+    window.activeOnlineRoom = matchPayload;
 
     if (typeof callbacks.onStatusChange === "function") {
       callbacks.onStatusChange("matched", matchPayload);
@@ -188,7 +306,7 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
 
   if (snap.exists()) {
     const entries = snap.val();
-    const openKey = Object.keys(entries).find(
+    const openKeys = Object.keys(entries).filter(
       (k) =>
         entries[k] &&
         entries[k].uid !== me.uid &&
@@ -196,34 +314,67 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
         entries[k].roomId
     );
 
-    if (openKey) {
+    for (const openKey of openKeys) {
       const target = entries[openKey];
       const roomCode = target.roomId;
 
-      await update(ref(db, `${queuePath}/${openKey}`), {
-        status: "matched",
-        matchedBy: me.uid
-      });
+      try {
+        const joinedRoom = await joinPrivateRoom(roomCode);
+        const currentPlayers = getMatchedPlayersList(joinedRoom);
 
-      const joinedRoom = await joinPrivateRoom(roomCode);
-      const currentPlayers = getMatchedPlayersList(joinedRoom);
+        if (currentPlayers.length >= targetCount) {
+          await update(ref(db, `${queuePath}/${openKey}`), {
+            status: "matched",
+            matchedBy: me.uid
+          }).catch(() => {});
 
-      if (currentPlayers.length >= targetCount) {
-        await update(ref(db, `rooms/${roomCode}`), {
-          status: "matched",
-          matchedAt: Date.now()
-        });
-        await emitMatchFoundIfReady({ ...joinedRoom, status: "matched" });
-        return {
-          ...joinedRoom,
-          maxPlayers: targetCount,
-          matchedPlayers: currentPlayers
-        };
-      }
+          await update(ref(db, `rooms/${roomCode}`), {
+            status: "matched",
+            matchedAt: Date.now()
+          });
+
+          await emitMatchFoundIfReady({ ...joinedRoom, status: "matched" });
+          return {
+            ...joinedRoom,
+            maxPlayers: targetCount,
+            matchedPlayers: currentPlayers
+          };
+        } else {
+          if (typeof callbacks.onStatusChange === "function") {
+            callbacks.onStatusChange("searching", {
+              ...joinedRoom,
+              matchedPlayers: currentPlayers
+            });
+          }
+
+          const handleRoomUpdate = async (roomSnap) => {
+            if (!roomSnap.exists()) return;
+            const roomData = roomSnap.val();
+            const matchedPlayers = getMatchedPlayersList(roomData);
+
+            if (matchedPlayers.length < targetCount && typeof callbacks.onStatusChange === "function") {
+              callbacks.onStatusChange("searching", {
+                ...roomData,
+                matchedPlayers
+              });
+            }
+
+            if (matchedPlayers.length >= targetCount) {
+              await emitMatchFoundIfReady(roomData);
+            }
+          };
+
+          const roomRef = ref(db, `rooms/${roomCode}`);
+          activeRoomId = roomCode;
+          activeRoomRef = roomRef;
+          activeMatchListener = handleRoomUpdate;
+          onValue(roomRef, handleRoomUpdate);
+          return joinedRoom;
+        }
+      } catch (_) {}
     }
   }
 
-  // প্রয়োজনীয় সংখ্যক প্লেয়ার না পাওয়া গেলে নতুন রুম তৈরি করে 'searching' অবস্থায় কিউতে রাখা
   const roomCode = generateRoomCode();
   const roomRef = ref(db, `rooms/${roomCode}`);
   const payload = buildRoomPayload(roomCode, me, targetCount, false);
@@ -244,6 +395,7 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
 
   activeRoomId = roomCode;
   activeRoomRef = roomRef;
+  window.activeOnlineRoom = payload;
 
   if (typeof callbacks.onStatusChange === "function") {
     callbacks.onStatusChange("searching", {
@@ -256,6 +408,13 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
     if (!roomSnap.exists()) return;
     const roomData = roomSnap.val();
     const matchedPlayers = getMatchedPlayersList(roomData);
+
+    if (matchedPlayers.length < targetCount && typeof callbacks.onStatusChange === "function") {
+      callbacks.onStatusChange("searching", {
+        ...roomData,
+        matchedPlayers
+      });
+    }
 
     if (matchedPlayers.length >= targetCount) {
       if (activeQueueRef) {
@@ -273,7 +432,7 @@ export async function findOnlineMatch(maxPlayers = 2, callbacks = {}) {
 
 // প্লেয়ারের READY স্ট্যাটাস সার্ভারে আপডেট করা
 export async function setPlayerReady(roomId, isReady = true) {
-  const user = auth.currentUser;
+  const user = auth?.currentUser || window.auth?.currentUser;
   const targetRoomId = roomId || activeRoomId;
   if (!user || !targetRoomId) return;
 
@@ -293,10 +452,15 @@ export function subscribeToRoom(roomId, callback) {
   const listener = (snap) => {
     if (snap.exists()) {
       const val = snap.val();
-      callback({
+      const enriched = {
         ...val,
         matchedPlayers: getMatchedPlayersList(val)
-      });
+      };
+      window.activeOnlineRoom = enriched;
+      callback(enriched);
+    } else {
+      window.activeOnlineRoom = null;
+      callback(null);
     }
   };
 
@@ -364,10 +528,16 @@ export async function leaveOnlineRoom() {
   activeMatchListener = null;
   activeRoomRef = null;
   activeRoomId = null;
+  window.activeOnlineRoom = null;
 }
 
 window.LudoOnlineRoom = {
   ...(window.LudoOnlineRoom || {}),
+  createPrivateRoom,
+  joinPrivateRoom,
+  togglePrivateRoomReady,
+  leavePrivateRoom,
+  startPrivateRoomGame,
   findOnlineMatch,
   cancelMatchmaking,
   leaveOnlineRoom,
