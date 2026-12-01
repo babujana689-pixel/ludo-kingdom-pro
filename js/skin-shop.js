@@ -361,6 +361,10 @@ function notifyConeApplied() {
   }
 }
 
+function promptTopUpIfNeeded(currencyLabel) {
+  window.showToast?.(`পর্যাপ্ত ${currencyLabel} নেই। Top-Up বা Game Rooms থেকে ফ্রি রিওয়ার্ড নিন।`);
+}
+
 function renderSingleConeSvg(cone, colorHex, xCenter, yBase, scale = 1, idx = 0) {
   const numMatch = String(cone.id || "").match(/(\d+)$/);
   const variant = numMatch ? Number(numMatch[1]) : (idx + 1);
@@ -708,11 +712,11 @@ async function executeUnlock(coneId) {
   }
 
   if (cone.currency === "diamonds" && (state.gems || 0) < cone.price) {
-    window.showToast?.("পর্যাপ্ত Diamonds নেই।");
+    promptTopUpIfNeeded("Diamonds");
     return;
   }
   if (cone.currency === "coins" && (state.coins || 0) < cone.price) {
-    window.showToast?.("পর্যাপ্ত Coins নেই।");
+    promptTopUpIfNeeded("Coins");
     return;
   }
 
@@ -762,7 +766,7 @@ function handleUnlockClick(coneId) {
 
   if (cone.currency === "diamonds") {
     if ((state.gems || 0) < cone.price) {
-      window.showToast?.("পর্যাপ্ত Diamonds নেই।");
+      promptTopUpIfNeeded("Diamonds");
       return;
     }
     if (cone.price >= 350) {
@@ -772,7 +776,7 @@ function handleUnlockClick(coneId) {
     }
   } else if (cone.currency === "coins") {
     if ((state.coins || 0) < cone.price) {
-      window.showToast?.("পর্যাপ্ত Coins নেই।");
+      promptTopUpIfNeeded("Coins");
       return;
     }
     if (cone.price >= 1500) {
