@@ -44,12 +44,15 @@ window.LudoEngine = (function () {
   const RANK_LABELS = ["👑 1st (King)", "🥈 2nd", "🥉 3rd", "4th"];
   const ALL_COLORS = ["red", "green", "yellow", "blue"];
 
+  let lastConfig = null;
+
   let state = {
     activeColors: ["red", "green", "yellow", "blue"],
     aiColors: new Set(["green", "yellow", "blue"]),
     humanLabels: { red: "P1", green: "P2", yellow: "P3", blue: "P4" },
     turnIdx: 0,
     diceValue: 0,
+    consecutiveSixes: 0,
     phase: "ROLL", // ROLL | MOVE | ANIMATING | OVER
     steps: {
       red: [-1, -1, -1, -1],
@@ -59,7 +62,8 @@ window.LudoEngine = (function () {
     },
     winners: [],
     movablePawns: [],
-    animatingPawns: new Set()
+    animatingPawns: new Set(),
+    matchRecorded: false
   };
 
   let onToast = () => {};
@@ -85,8 +89,7 @@ window.LudoEngine = (function () {
     if (callbacks.onDiceAnim) onDiceAnim = callbacks.onDiceAnim;
   }
 
-  function startMatch(modeOrConfig) {
-    clearAllTimers();
+  function resolveSlotRoles(modeOrConfig) {
     let slotRoles = { red: "human", green: "ai", yellow: "ai", blue: "ai" };
 
     if (typeof modeOrConfig === "object" && modeOrConfig !== null) {
@@ -105,8 +108,21 @@ window.LudoEngine = (function () {
       slotRoles = { red: "human", green: "human", yellow: "human", blue: "human" };
     }
 
+    return slotRoles;
+  }
+
+  function startMatch(modeOrConfig) {
+    clearAllTimers();
+    if (modeOrConfig !== undefined) {
+      lastConfig = typeof modeOrConfig === "object" && modeOrConfig !== null
+        ? { ...modeOrConfig }
+        : modeOrConfig;
+    }
+
+    const slotRoles = resolveSlotRoles(lastConfig);
     const active = [];
     const ais = new Set();
+    const nextHumanLabels = { red: "P1", green: "P2", yellow: "P3", blue: "P4" };
     let humanCount = 0;
 
     ALL_COLORS.forEach((c) => {
@@ -117,7 +133,7 @@ window.LudoEngine = (function () {
           ais.add(c);
         } else {
           humanCount++;
-          state.humanLabels[c] = `P${humanCount}`;
+          nextHumanLabels[c] = `P${humanCount}`;
         }
       }
     });
@@ -126,17 +142,20 @@ window.LudoEngine = (function () {
       active.splice(0, active.length, "red", "yellow");
       ais.clear();
       ais.add("yellow");
-      state.humanLabels.red = "P1";
+      nextHumanLabels.red = "P1";
     }
 
     state.activeColors = active;
     state.aiColors = ais;
+    state.humanLabels = nextHumanLabels;
     state.turnIdx = 0;
     state.diceValue = 0;
+    state.consecutiveSixes = 0;
     state.phase = "ROLL";
     state.winners = [];
     state.movablePawns = [];
     state.animatingPawns.clear();
+    state.matchRecorded = false;
     state.steps = {
       red: [-1, -1, -1, -1],
       green: [-1, -1, -1, -1],
@@ -278,6 +297,35 @@ window.LudoEngine = (function () {
     return valid;
   }
 
+  function nextTurn(keepSamePlayer = false) {
+    if (state.phase === "OVER") return;
+
+    if (!keepSamePlayer) {
+      state.consecutiveSixes = 0;
+      let nextIdx = state.turnIdx;
+      const total = state.activeColors.length;
+      for (let i = 1; i <= total; i++) {
+        const candidate = (state.turnIdx + i) % total;
+        const color = state.activeColors[candidate];
+        if (!state.winners.includes(color)) {
+          nextIdx = candidate;
+          break;
+        }
+      }
+      state.turnIdx = nextIdx;
+    }
+
+    state.diceValue = 0;
+    state.movablePawns = [];
+    state.phase = "ROLL";
+    updateHUD();
+
+    const cur = currentColor();
+    if (state.aiColors.has(cur) && !state.winners.includes(cur)) {
+      scheduleTimer(() => rollDice(cur), 550);
+    }
+  }
+
   function rollDice(requestedColor) {
     if (state.phase !== "ROLL") return;
     const cur = currentColor();
@@ -291,7 +339,20 @@ window.LudoEngine = (function () {
     state.diceValue = rolled;
     onDiceAnim(cur, rolled);
 
+    if (rolled === 6) {
+      state.consecutiveSixes += 1;
+    } else {
+      state.consecutiveSixes = 0;
+    }
+
     scheduleTimer(() => {
+      if (state.consecutiveSixes >= 3) {
+        state.consecutiveSixes = 0;
+        onToast(`${COLOR_BADGES[cur]} rolled three 6s — Turn skipped!`);
+        scheduleTimer(() => nextTurn(false), 750);
+        return;
+      }
+
       const movable = getMovablePawns(cur, rolled);
       state.movablePawns = movable;
 
@@ -481,11 +542,23 @@ window.LudoEngine = (function () {
     }
   }
 
+  function recordMatchOutcomeOnce(kingColor) {
+    if (state.matchRecorded) return;
+    state.matchRecorded = true;
+    const humanWon = Boolean(kingColor && !state.aiColors.has(kingColor));
+    if (typeof window.__royalRecordMatchResult === "function") {
+      window.__royalRecordMatchResult({ won: humanWon, mode: "offline-2p" }).catch(() => {});
+    }
+  }
+
   function showWinnerPodium() {
     const modalOverlay = document.getElementById("modal-overlay");
     const modalTitle = document.getElementById("modal-title");
     const modalBody = document.getElementById("modal-body");
     if (!modalOverlay || !modalTitle || !modalBody) return;
+
+    const kingColor = state.winners[0];
+    recordMatchOutcomeOnce(kingColor);
 
     const rewards = ["+500 🟡", "+250 🟡", "+100 🟡", "+25 🟡"];
     const rowsHtml = state.winners.map((c, idx) => `
@@ -500,14 +573,27 @@ window.LudoEngine = (function () {
     modalBody.innerHTML = `
       <div style="text-align:center;margin-bottom:12px;">
         <div style="font-size:2.4rem;">👑</div>
-        <div style="font-size:1.05rem;font-weight:800;color:#facc15;">${COLOR_BADGES[state.winners[0]]} IS THE KING!</div>
+        <div style="font-size:1.05rem;font-weight:800;color:#facc15;">${COLOR_BADGES[kingColor]} IS THE KING!</div>
       </div>
       ${rowsHtml}
-      <button class="setup-btn" id="btn-podium-lobby" style="width:100%;margin-top:10px;justify-content:center;background:linear-gradient(135deg,#f59e0b,#d97706);color:#0f172a;font-weight:800;">
+      <button class="setup-btn" id="btn-podium-restart" style="width:100%;margin-top:8px;justify-content:center;background:linear-gradient(135deg,#facc15,#d97706);color:#0f172a;font-weight:800;">
+        🔄 Play Again
+      </button>
+      <button class="setup-btn" id="btn-podium-lobby" style="width:100%;margin-top:8px;justify-content:center;background:rgba(30,41,59,0.95);color:#f8fafc;font-weight:800;">
         ← Return to LUDO ADDA Lobby
       </button>
     `;
     modalOverlay.classList.remove("hidden");
+
+    const restartBtn = document.getElementById("btn-podium-restart");
+    if (restartBtn) {
+      restartBtn.onclick = () => {
+        clearAllTimers();
+        modalOverlay.classList.add("hidden");
+        startMatch(lastConfig);
+      };
+    }
+
     const backBtn = document.getElementById("btn-podium-lobby");
     if (backBtn) {
       backBtn.onclick = () => {
@@ -599,45 +685,28 @@ window.LudoEngine = (function () {
     }
   }
 
-  function nextTurn(bonusTurn) {
-    if (state.phase === "OVER") return;
-
-    if (!bonusTurn || state.winners.includes(currentColor())) {
-      let guard = 0;
-      do {
-        state.turnIdx = (state.turnIdx + 1) % state.activeColors.length;
-        guard++;
-      } while (state.winners.includes(currentColor()) && guard < 6);
-    }
-
-    state.phase = "ROLL";
-    updateHUD();
-
-    const cur = currentColor();
-    if (state.aiColors.has(cur)) {
-      scheduleTimer(() => rollDice(cur), 520);
-    }
-  }
-
   function animateHighlights(time) {
-    if (!window.LudoBoard3D || !window.LudoBoard3D.piecesMap) return;
+    if (state.phase !== "MOVE" || !Array.isArray(state.movablePawns) || state.movablePawns.length === 0) {
+      return;
+    }
     const cur = currentColor();
-    state.activeColors.forEach((color) => {
-      const meshes = window.LudoBoard3D.piecesMap[color];
-      if (!meshes) return;
-      meshes.forEach((mesh, idx) => {
-        if (!mesh || state.animatingPawns.has(`${color}:${idx}`)) return;
-        const isHighlighted = state.phase === "MOVE" && color === cur && state.movablePawns.includes(idx);
-        if (isHighlighted) {
-          const pulse = 1.16 + Math.sin(time * 9) * 0.1;
-          mesh.scale.set(pulse, pulse, pulse);
-          mesh.position.y = 0.2 + Math.abs(Math.sin(time * 7)) * 0.2;
-        } else {
-          mesh.position.y = 0.1;
-        }
-      });
+    const pawns = window.LudoBoard3D?.piecesMap?.[cur];
+    if (!pawns) return;
+
+    state.movablePawns.forEach((idx) => {
+      if (state.animatingPawns.has(`${cur}:${idx}`)) return;
+      const mesh = pawns[idx];
+      if (!mesh || !mesh.visible) return;
+      mesh.position.y = 0.1 + Math.abs(Math.sin(time * 5 + idx)) * 0.18;
     });
   }
 
-  return { init, startMatch, rollDice, handlePawnTap, animateHighlights, getTurnState };
+  return {
+    init,
+    startMatch,
+    rollDice,
+    handlePawnTap,
+    getTurnState,
+    animateHighlights
+  };
 })();
