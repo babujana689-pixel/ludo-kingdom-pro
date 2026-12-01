@@ -1,36 +1,49 @@
-// js/board3d.js - LUDO ADDA 3D Board with Luxury Golden Crown Centerpiece
+// js/board3d.js - LUDO ADDA 3D Board with Luxury Golden Crown Centerpiece & Cone Theme Sync
 window.LudoBoard3D = (function () {
   let boardGroup = null;
   let piecesGroup = null;
-  let piecesMap = {};
+  let piecesMap = { red: [], green: [], yellow: [], blue: [] };
   let crownGroup = null;
   let glowRingMat = null;
+  let exitRingGeo = null;
+  let exitEffectsGroup = null;
+  let pawnMoveTracker = new Map();
+  let lastAppliedTheme = null;
 
   const COLORS = {
     red: 0xe62e2d,
     green: 0x16a34a,
     yellow: 0xfacc15,
     blue: 0x0ea5e9,
-    tileLight: 0xf8fafc,
+    yardDarkRed: 0x3b0d11,
+    yardDarkGreen: 0x092916,
+    yardDarkYellow: 0x382806,
+    yardDarkBlue: 0x07213a,
+    tileLight: 0x0f172a,
     tileBorder: 0x1e293b,
     gold: 0xd4af37,
     goldBright: 0xffdf6b,
     royalBlue: 0x0c1938,
     glowBlue: 0x38bdf8,
-    wood: 0x111827
+    wood: 0x070b16
   };
 
-  // Safe star positions matching existing board layout
-  const STAR_CELLS = {
-    "12,6": COLORS.red,
-    "6,2": COLORS.green,
-    "2,8": COLORS.yellow,
-    "8,12": COLORS.blue,
-    "13,8": COLORS.blue,
-    "8,1": COLORS.red,
-    "1,6": COLORS.green,
-    "6,13": COLORS.yellow
-  };
+  // Safe zone star positions [row, col] shifted back by 1 cell on the 15x15 grid
+  const SAFE_ZONE_COORDINATES = [
+    { row: 6,  col: 1,  color: COLORS.green },
+    { row: 2,  col: 6,  color: COLORS.green },
+    { row: 1,  col: 7,  color: COLORS.yellow },
+    { row: 6,  col: 12, color: COLORS.yellow },
+    { row: 8,  col: 13, color: COLORS.blue },
+    { row: 12, col: 8,  color: COLORS.blue },
+    { row: 13, col: 7,  color: COLORS.red },
+    { row: 8,  col: 2,  color: COLORS.red }
+  ];
+
+  const STAR_CELLS = SAFE_ZONE_COORDINATES.reduce((acc, item) => {
+    acc[`${item.row},${item.col}`] = item.color;
+    return acc;
+  }, {});
 
   // Home yard coordinates matching existing LudoEngine paths
   const HOME_SLOTS = {
@@ -64,11 +77,11 @@ window.LudoBoard3D = (function () {
   }
 
   function getTileColor(r, c) {
-    // 4 Corner Home Yards (6x6 each) — Green TL, Yellow TR, Blue BR, Red BL
-    if (r <= 5 && c <= 5) return COLORS.green;
-    if (r <= 5 && c >= 9) return COLORS.yellow;
-    if (r >= 9 && c >= 9) return COLORS.blue;
-    if (r >= 9 && c <= 5) return COLORS.red;
+    // 4 Corner Home Yards (6x6 each) — Dark Royal Tinted Yards
+    if (r <= 5 && c <= 5) return COLORS.yardDarkGreen;
+    if (r <= 5 && c >= 9) return COLORS.yardDarkYellow;
+    if (r >= 9 && c >= 9) return COLORS.yardDarkBlue;
+    if (r >= 9 && c <= 5) return COLORS.yardDarkRed;
 
     // Red Start & Home Lane (bottom vertical lane)
     if (r === 13 && c === 6) return COLORS.red;
@@ -103,13 +116,12 @@ window.LudoBoard3D = (function () {
     }
     shape.closePath();
 
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.025, bevelEnabled: false });
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.004, bevelEnabled: false });
     geo.rotateX(Math.PI / 2);
     const mat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.35 });
     return new THREE.Mesh(geo, mat);
   }
 
-  // High-resolution engraved "LUDO ADDA" circular medallion texture
   function createRoyalEmblemTexture() {
     const size = 512;
     const cvs = document.createElement("canvas");
@@ -120,7 +132,6 @@ window.LudoBoard3D = (function () {
     const cx = size / 2;
     const cy = size / 2;
 
-    // Deep royal blue radial background with subtle blue & gold aura
     const bgGrad = ctx.createRadialGradient(cx, cy, 30, cx, cy, 248);
     bgGrad.addColorStop(0, "#172b5c");
     bgGrad.addColorStop(0.65, "#0b1530");
@@ -131,7 +142,6 @@ window.LudoBoard3D = (function () {
     ctx.arc(cx, cy, 250, 0, Math.PI * 2);
     ctx.fill();
 
-    // Outer & inner luxury gold filigree rings
     ctx.strokeStyle = "#facc15";
     ctx.lineWidth = 8;
     ctx.beginPath();
@@ -144,7 +154,6 @@ window.LudoBoard3D = (function () {
     ctx.arc(cx, cy, 220, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Subtle decorative stars around perimeter
     ctx.fillStyle = "#fde047";
     for (let i = 0; i < 12; i++) {
       const a = (i * Math.PI) / 6;
@@ -173,7 +182,6 @@ window.LudoBoard3D = (function () {
     return tex;
   }
 
-  // Build Luxury 3D Centerpiece (4 Home Triangles + Golden Circular Platform + 3D Royal Crown + Blue/Gold Glow)
   function createRoyalCenterpiece() {
     const center = new THREE.Group();
     const half = 1.48;
@@ -349,7 +357,8 @@ window.LudoBoard3D = (function () {
     const mat = new THREE.MeshStandardMaterial({
       color: colorHex,
       roughness: 0.22,
-      metalness: 0.25
+      metalness: 0.25,
+      name: "pawnBodyMat"
     });
     const goldMat = new THREE.MeshStandardMaterial({
       color: COLORS.gold,
@@ -363,6 +372,7 @@ window.LudoBoard3D = (function () {
 
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.28, 0.52, 20), mat);
     body.position.y = 0.38;
+    body.userData.isPawnColorPart = true;
     pawn.add(body);
 
     const collar = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.035, 10, 20), goldMat);
@@ -372,9 +382,74 @@ window.LudoBoard3D = (function () {
 
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 20), mat);
     head.position.y = 0.82;
+    head.userData.isPawnColorPart = true;
     pawn.add(head);
 
     return pawn;
+  }
+
+  function triggerTileExitEffect(x, z, colorHex, isExitFromHome = false) {
+    if (!exitRingGeo || !exitEffectsGroup) return;
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: isExitFromHome ? COLORS.goldBright : (colorHex || COLORS.goldBright),
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide
+    });
+    const ring = new THREE.Mesh(exitRingGeo, ringMat);
+    ring.position.set(x, 0.15, z);
+    ring.userData = {
+      bornAt: performance.now(),
+      duration: isExitFromHome ? 850 : 520,
+      maxExpand: isExitFromHome ? 2.1 : 1.35
+    };
+    exitEffectsGroup.add(ring);
+
+    if (isExitFromHome) {
+      const innerRing = new THREE.Mesh(
+        exitRingGeo,
+        new THREE.MeshBasicMaterial({
+          color: colorHex || COLORS.goldBright,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide
+        })
+      );
+      innerRing.position.set(x, 0.17, z);
+      innerRing.userData = {
+        bornAt: performance.now(),
+        duration: 650,
+        maxExpand: 1.55
+      };
+      exitEffectsGroup.add(innerRing);
+    }
+  }
+
+  function applyTheme(theme) {
+    if (!theme) return;
+    lastAppliedTheme = theme;
+    if (!piecesMap) return;
+
+    const palette = Array.isArray(theme.colors) && theme.colors.length >= 4
+      ? theme.colors
+      : ["#ef4444", "#22c55e", "#facc15", "#0ea5e9"];
+
+    const order = ["red", "green", "yellow", "blue"];
+    order.forEach((colorKey, idx) => {
+      const hexStr = palette[idx];
+      if (!hexStr) return;
+      const threeColor = new THREE.Color(hexStr);
+      const pawns = piecesMap[colorKey] || [];
+      pawns.forEach((pawnGroup) => {
+        if (!pawnGroup || !pawnGroup.children) return;
+        pawnGroup.children.forEach((child) => {
+          if (child?.userData?.isPawnColorPart && child.material && child.material.color) {
+            child.material.color.copy(threeColor);
+          }
+        });
+      });
+    });
   }
 
   function build(scene) {
@@ -385,32 +460,41 @@ window.LudoBoard3D = (function () {
       piecesGroup = null;
       crownGroup = null;
       glowRingMat = null;
+      exitRingGeo = null;
+      exitEffectsGroup = null;
     }
+    pawnMoveTracker.clear();
 
     boardGroup = new THREE.Group();
 
     const frame = new THREE.Mesh(
       new THREE.BoxGeometry(15.8, 0.55, 15.8),
-      new THREE.MeshStandardMaterial({ color: COLORS.wood, roughness: 0.4, metalness: 0.4 })
+      new THREE.MeshStandardMaterial({ color: COLORS.wood, roughness: 0.35, metalness: 0.55 })
     );
     frame.position.y = -0.32;
     boardGroup.add(frame);
 
     const goldBorder = new THREE.Mesh(
       new THREE.BoxGeometry(15.25, 0.2, 15.25),
-      new THREE.MeshStandardMaterial({ color: COLORS.gold, roughness: 0.25, metalness: 0.75 })
+      new THREE.MeshStandardMaterial({
+        color: COLORS.goldBright,
+        roughness: 0.2,
+        metalness: 0.88,
+        emissive: 0x422d04,
+        emissiveIntensity: 0.3
+      })
     );
     goldBorder.position.y = -0.1;
     boardGroup.add(goldBorder);
 
     const gridPlate = new THREE.Mesh(
       new THREE.BoxGeometry(15.04, 0.12, 15.04),
-      new THREE.MeshStandardMaterial({ color: COLORS.tileBorder, roughness: 0.6 })
+      new THREE.MeshStandardMaterial({ color: COLORS.gold, roughness: 0.35, metalness: 0.65 })
     );
     gridPlate.position.y = -0.02;
     boardGroup.add(gridPlate);
 
-    const tileGeo = new THREE.BoxGeometry(0.94, 0.12, 0.94);
+    const tileGeo = new THREE.BoxGeometry(0.92, 0.12, 0.92);
 
     for (let r = 0; r < 15; r++) {
       for (let c = 0; c < 15; c++) {
@@ -425,40 +509,57 @@ window.LudoBoard3D = (function () {
         const pos = gridToWorld(r, c);
         const tile = new THREE.Mesh(
           tileGeo,
-          new THREE.MeshStandardMaterial({ color: getTileColor(r, c), roughness: 0.4 })
+          new THREE.MeshStandardMaterial({ color: getTileColor(r, c), roughness: 0.38 })
         );
         tile.position.set(pos.x, 0.01, pos.z);
         boardGroup.add(tile);
-
-        const key = `${r},${c}`;
-        if (STAR_CELLS[key]) {
-          const star = createStarMesh(STAR_CELLS[key]);
-          star.position.set(pos.x, 0.085, pos.z);
-          boardGroup.add(star);
-        }
       }
     }
 
+    SAFE_ZONE_COORDINATES.forEach((starInfo) => {
+      const centerPos = gridToWorld(starInfo.row, starInfo.col);
+      const star = createStarMesh(starInfo.color);
+      star.position.set(centerPos.x, 0.075, centerPos.z);
+      boardGroup.add(star);
+    });
+
     const padGeo = new THREE.BoxGeometry(3.92, 0.14, 3.92);
-    const padMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
     const yards = [
-      { key: "green", r: 2.5, c: 2.5, color: COLORS.green },
-      { key: "yellow", r: 2.5, c: 11.5, color: COLORS.yellow },
-      { key: "blue", r: 11.5, c: 11.5, color: COLORS.blue },
-      { key: "red", r: 11.5, c: 2.5, color: COLORS.red }
+      { key: "green",  r: 2.5,  c: 2.5,  color: COLORS.green,  darkMatColor: COLORS.yardDarkGreen },
+      { key: "yellow", r: 2.5,  c: 11.5, color: COLORS.yellow, darkMatColor: COLORS.yardDarkYellow },
+      { key: "blue",   r: 11.5, c: 11.5, color: COLORS.blue,   darkMatColor: COLORS.yardDarkBlue },
+      { key: "red",    r: 11.5, c: 2.5,  color: COLORS.red,    darkMatColor: COLORS.yardDarkRed }
     ];
 
     yards.forEach((y) => {
       const p = gridToWorld(y.r, y.c);
+      const padMat = new THREE.MeshStandardMaterial({
+        color: y.darkMatColor,
+        roughness: 0.32,
+        metalness: 0.25
+      });
       const pad = new THREE.Mesh(padGeo, padMat);
       pad.position.set(p.x, 0.02, p.z);
       boardGroup.add(pad);
 
+      const yardGoldTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(3.98, 0.04, 3.98),
+        new THREE.MeshStandardMaterial({ color: y.color, roughness: 0.28, metalness: 0.5 })
+      );
+      yardGoldTrim.position.set(p.x, 0.01, p.z);
+      boardGroup.add(yardGoldTrim);
+
       HOME_SLOTS[y.key].forEach((slot) => {
         const sp = gridToWorld(slot[0], slot[1]);
         const slotRim = new THREE.Mesh(
-          new THREE.TorusGeometry(0.42, 0.035, 10, 24),
-          new THREE.MeshStandardMaterial({ color: y.color, roughness: 0.4 })
+          new THREE.TorusGeometry(0.42, 0.04, 10, 24),
+          new THREE.MeshStandardMaterial({
+            color: y.color,
+            roughness: 0.25,
+            metalness: 0.45,
+            emissive: y.color,
+            emissiveIntensity: 0.15
+          })
         );
         slotRim.rotation.x = Math.PI / 2;
         slotRim.position.set(sp.x, 0.1, sp.z);
@@ -468,8 +569,16 @@ window.LudoBoard3D = (function () {
 
     boardGroup.add(createRoyalCenterpiece());
 
+    exitRingGeo = new THREE.RingGeometry(0.28, 0.46, 24);
+    exitRingGeo.rotateX(-Math.PI / 2);
+    exitEffectsGroup = new THREE.Group();
+    boardGroup.add(exitEffectsGroup);
+
     piecesGroup = new THREE.Group();
-    piecesMap = { red: [], green: [], yellow: [], blue: [] };
+    piecesMap.red.length = 0;
+    piecesMap.green.length = 0;
+    piecesMap.yellow.length = 0;
+    piecesMap.blue.length = 0;
 
     Object.keys(HOME_SLOTS).forEach((colorKey) => {
       HOME_SLOTS[colorKey].forEach((slot, idx) => {
@@ -485,18 +594,121 @@ window.LudoBoard3D = (function () {
     boardGroup.add(piecesGroup);
     boardGroup.visible = false;
     scene.add(boardGroup);
+
+    const savedTheme = lastAppliedTheme || window.LudoSkinShop?.getActiveTheme?.();
+    if (savedTheme) applyTheme(savedTheme);
   }
 
   function showBoard(visible) {
     if (boardGroup) boardGroup.visible = visible;
   }
 
-  function animate(time) {
+  function animate(time, activeColor = null) {
     if (!boardGroup || !boardGroup.visible) return;
     if (glowRingMat) {
       glowRingMat.opacity = 0.55 + Math.sin(time * 3.2) * 0.25;
     }
+
+    if (exitEffectsGroup) {
+      const now = performance.now();
+      for (let i = exitEffectsGroup.children.length - 1; i >= 0; i--) {
+        const fx = exitEffectsGroup.children[i];
+        const p = Math.min(1, (now - fx.userData.bornAt) / fx.userData.duration);
+        const expand = fx.userData.maxExpand || 1.4;
+        const scale = 1 + p * expand;
+        fx.scale.set(scale, 1, scale);
+        fx.material.opacity = (1 - p) * 0.92;
+        if (p >= 1) {
+          exitEffectsGroup.remove(fx);
+          fx.material.dispose();
+        }
+      }
+    }
+
+    const turnInfo = window.LudoEngine?.getTurnState?.() || null;
+    const rolledSix = Number(turnInfo?.diceValue || turnInfo?.lastDice || 0) === 6;
+
+    ["red", "green", "yellow", "blue"].forEach((colorKey) => {
+      const pawns = piecesMap[colorKey] || [];
+      const isTurnColor = activeColor === colorKey;
+
+      pawns.forEach((pawnGroup, idx) => {
+        if (!pawnGroup || !pawnGroup.visible) return;
+
+        const homeSlot = HOME_SLOTS[colorKey]?.[idx];
+        const homeWorld = homeSlot ? gridToWorld(homeSlot[0], homeSlot[1]) : null;
+        const distFromHome = homeWorld
+          ? Math.hypot(pawnGroup.position.x - homeWorld.x, pawnGroup.position.z - homeWorld.z)
+          : 99;
+        const isAtHome = distFromHome <= 0.35;
+
+        const key = `${colorKey}_${idx}`;
+        const prevTrack = pawnMoveTracker.get(key) || {
+          x: pawnGroup.position.x,
+          z: pawnGroup.position.z,
+          wasAtHome: isAtHome
+        };
+
+        const movedDist = Math.hypot(pawnGroup.position.x - prevTrack.x, pawnGroup.position.z - prevTrack.z);
+        if (movedDist > 0.18) {
+          const exitedHome = prevTrack.wasAtHome && !isAtHome;
+          triggerTileExitEffect(pawnGroup.position.x, pawnGroup.position.z, COLORS[colorKey], exitedHome);
+          pawnMoveTracker.set(key, {
+            x: pawnGroup.position.x,
+            z: pawnGroup.position.z,
+            wasAtHome: isAtHome
+          });
+        }
+
+        const canActNow = isTurnColor && (!isAtHome || rolledSix);
+
+        pawnGroup.children.forEach((child) => {
+          if (child?.userData?.isPawnColorPart && child.material && child.material.emissive) {
+            if (canActNow) {
+              child.material.emissive.setHex(COLORS[colorKey]);
+              child.material.emissiveIntensity = 0.42 + Math.sin(time * 7.5) * 0.22;
+            } else if (isTurnColor) {
+              child.material.emissive.setHex(COLORS.goldBright);
+              child.material.emissiveIntensity = 0.15 + Math.sin(time * 4) * 0.06;
+            } else {
+              child.material.emissiveIntensity = 0;
+            }
+          }
+        });
+
+        if (canActNow) {
+          const s = 1.05 + Math.sin(time * 6) * 0.04;
+          pawnGroup.scale.set(s, s, s);
+        } else {
+          pawnGroup.scale.set(1, 1, 1);
+        }
+        pawnGroup.position.y = 0.11;
+      });
+    });
   }
 
-  return { build, showBoard, animate, gridToWorld, piecesMap };
+  window.addEventListener("ludo-cone-applied", (e) => {
+    if (e?.detail) applyTheme(e.detail);
+  });
+
+  window.addEventListener("ludo-skin-applied", (e) => {
+    if (e?.detail) applyTheme(e.detail);
+  });
+
+  return {
+    build,
+    showBoard,
+    animate,
+    applyTheme,
+    gridToWorld,
+    safeZoneCells: SAFE_ZONE_COORDINATES.map((s) => ({ row: s.row, col: s.col })),
+    get piecesMap() {
+      return piecesMap;
+    },
+    set piecesMap(val) {
+      if (val && typeof val === "object") {
+        piecesMap = val;
+      }
+    }
+  };
 })();
