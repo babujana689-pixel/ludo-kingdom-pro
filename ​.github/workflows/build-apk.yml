@@ -39,13 +39,16 @@ jobs:
 
           if [ -f "AndroidManifest.xml" ]; then
             cp -f "AndroidManifest.xml" "app/src/main/AndroidManifest.xml"
+            sed -i 's/package="com\.ludoaddapro\.app"[[:space:]]*//' "app/src/main/AndroidManifest.xml"
           fi
 
           cat << 'EOF' > app/src/main/res/layout/activity_main.xml
           <?xml version="1.0" encoding="utf-8"?>
           <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/main"
               android:layout_width="match_parent"
-              android:layout_height="match_parent">
+              android:layout_height="match_parent"
+              android:background="#050918">
 
               <WebView
                   android:id="@+id/webView"
@@ -57,12 +60,14 @@ jobs:
 
           if [ -f "MainActivity.kt" ]; then
             sed -i 's/^Package /package /' "MainActivity.kt"
+            sed -i '/^import android\.R$/d' "MainActivity.kt"
             cp -f "MainActivity.kt" "app/src/main/java/com/ludoaddapro/app/MainActivity.kt"
             python3 - << 'PYEOF'
+          import re
           from pathlib import Path
           p = Path("app/src/main/java/com/ludoaddapro/app/MainActivity.kt")
           text = p.read_text(encoding="utf-8")
-          text = text.replace("findViewById(R.id.webView)", "WebView(this)")
+          text = re.sub(r"findViewById\s*(?:<[^>]+>)?\s*\(\s*R\.id\.webView\s*\)", "WebView(this)", text)
           p.write_text(text, encoding="utf-8")
           PYEOF
           fi
