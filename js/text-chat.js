@@ -1,370 +1,742 @@
-// js/text-chat.js — LUDO ADDA PRO Private Chat System (1-to-1 Friends Chat, Presence, Unread, Emoji, Block/Report — Text & Emoji Only)
-import { auth, db } from "./firebase-config.js";
+// js/text-chat.js - Accepted Friends Lobby Chat + Room-Scoped Chat + Real Firebase Room Invites
+import { auth } from "./firebase-config.js";
+import { getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
+  getDatabase,
   ref,
-  query,
-  limitToLast,
-  onChildAdded,
-  onValue,
-  off,
-  get,
-  push,
   set,
-  update
+  push,
+  onValue,
+  onChildAdded,
+  get,
+  update,
+  remove,
+  onDisconnect
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-const QUICK_EMOJIS = ["😀", "😂", "😍", "🔥", "👑", "😎", "👏", "🎉", "🤝", "🎲"];
-const MAX_TEXT_LENGTH = 300;
+let db = null;
+try {
+  db = getDatabase(getApp());
+} catch (_) {
+  try {
+    db = getDatabase();
+  } catch (_) {}
+}
 
-function cleanStr(v) {
-  return typeof v === "string" ? v.trim() : "";
+const QUICK_EMOJIS = ["😀", "😂", "😍", "🔥", "👑", "🎲", "👏", "❤️"];
+
+const chatState = {
+  currentUid: "",
+  activePeerUid: "",
+  activeThreadId: "",
+  activeRoomChatId: "",
+  acceptedFriendUids: new Set(),
+  acceptedFriendsList: [],
+  blockedUids: new Set(),
+  onlineByUid: {},
+  unreadByPeer: {},
+  totalUnread: 0,
+  messageListeners: new Set(),
+  presenceListeners: new Set(),
+  unreadListeners: new Set(),
+  friendsSyncListeners: new Set(),
+  unsubs: [],
+  threadUnsubs: [],
+  roomChatUnsubs: []
+};
+
+function resolveUid() {
+  if (auth?.currentUser?.uid) return String(auth.currentUser.uid).trim();
+  if (window.currentRoyalUser?.uid) return String(window.currentRoyalUser.uid).trim();
+  if (window.currentRoyalProfile?.uid) return String(window.currentRoyalProfile.uid).trim();
+  return "";
 }
 
 function getDirectThreadId(uidA, uidB) {
-  const a = cleanStr(uidA);
-  const b = cleanStr(uidB);
-  if (!a || !b) return "";
-  return [a, b].sort().join("__");
+  const pair = [String(uidA || "").trim(), String(uidB || "").trim()].filter(Boolean).sort();
+  if (pair.length < 2) return "";
+  return `${pair[0]}__${pair[1]}`;
 }
 
-class LudoPrivateChatManager {
-  constructor() {
-    this.currentUid = null;
-    this.activePeerUid = null;
-    this.activeThreadId = null;
-    this.dmQuery = null;
-    this.dmChildAddedCb = null;
-    this.peerPresenceRef = null;
-    this.peerPresenceCb = null;
-    this.peerOnline = false;
+function emitMessage(msg) {
+  chatState.messageListeners.forEach((cb) => {
+    try { cb(msg); } catch (_) {}
+  });
+}
 
-    this.blockedUids = new Set();
-    this.unreadCounts = {};
-    this.seenMessageKeys = new Set();
-    this.messageListeners = new Set();
-    this.presenceListeners = new Set();
-    this.unreadListeners = new Set();
-  }
+function emitPresence(info) {
+  chatState.presenceListeners.forEach((cb) => {
+    try { cb(info); } catch (_) {}
+  });
+}
 
-  getQuickEmojis() {
-    return [...QUICK_EMOJIS];
-  }
-
-  resolveUid(explicitUid = null) {
-    return cleanStr(explicitUid) || cleanStr(this.currentUid) || cleanStr(auth.currentUser?.uid) || "";
-  }
-
-  onMessage(cb) {
-    if (typeof cb === "function") {
-      this.messageListeners.add(cb);
+function recalculateTotalUnread() {
+  let sum = 0;
+  chatState.acceptedFriendUids.forEach((fUid) => {
+    if (!chatState.blockedUids.has(fUid)) {
+      sum += Math.max(0, Number(chatState.unreadByPeer[fUid] || 0) || 0);
     }
-    return () => {
-      this.messageListeners.delete(cb);
-    };
-  }
-
-  onPresenceChange(cb) {
-    if (typeof cb === "function") {
-      this.presenceListeners.add(cb);
-    }
-    return () => {
-      this.presenceListeners.delete(cb);
-    };
-  }
-
-  onUnreadChange(cb) {
-    if (typeof cb === "function") {
-      this.unreadListeners.add(cb);
-    }
-    return () => {
-      this.unreadListeners.delete(cb);
-    };
-  }
-
-  emitMessage(payload) {
-    if (payload?.senderUid && this.blockedUids.has(payload.senderUid)) return;
-    this.messageListeners.forEach((cb) => {
-      try {
-        cb(payload);
-      } catch (_) {}
-    });
-  }
-
-  emitPresence(peerUid, online) {
-    this.presenceListeners.forEach((cb) => {
-      try {
-        cb({ peerUid, online: Boolean(online) });
-      } catch (_) {}
-    });
-  }
-
-  emitUnread() {
-    const total = Object.values(this.unreadCounts).reduce((sum, n) => sum + (Number(n) || 0), 0);
-    this.unreadListeners.forEach((cb) => {
-      try {
-        cb({ byThread: { ...this.unreadCounts }, total });
-      } catch (_) {}
-    });
-  }
-
-  clearUnread(threadKey) {
-    const key = cleanStr(threadKey);
-    if (!key) return;
-    this.unreadCounts[key] = 0;
-    this.emitUnread();
-  }
-
-  recordIncomingUnread(threadKey, senderUid) {
-    const me = this.resolveUid();
-    if (!senderUid || senderUid === me || this.blockedUids.has(senderUid)) return;
-    this.unreadCounts[threadKey] = (Number(this.unreadCounts[threadKey]) || 0) + 1;
-    this.emitUnread();
-  }
-
-  async setUserOnlineStatus(isOnline = true, explicitUid = null) {
-    const uid = this.resolveUid(explicitUid);
-    if (!uid) return false;
+  });
+  chatState.totalUnread = sum;
+  chatState.unreadListeners.forEach((cb) => {
     try {
-      await set(ref(db, `presence/${uid}`), {
-        online: Boolean(isOnline),
-        lastSeen: Date.now()
+      cb({
+        total: chatState.totalUnread,
+        byPeer: { ...chatState.unreadByPeer }
       });
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  async getPeerOnlineStatus(peerUid) {
-    const cleanPeer = cleanStr(peerUid);
-    if (!cleanPeer) return { online: false, lastSeen: null };
-    try {
-      const snap = await get(ref(db, `presence/${cleanPeer}`));
-      if (!snap.exists()) return { online: false, lastSeen: null };
-      const val = snap.val() || {};
-      return { online: Boolean(val.online), lastSeen: val.lastSeen || null };
-    } catch (_) {
-      return { online: false, lastSeen: null };
-    }
-  }
-
-  async refreshBlockedList(explicitUid = null) {
-    const uid = this.resolveUid(explicitUid);
-    if (!uid) {
-      this.blockedUids.clear();
-      return [];
-    }
-    try {
-      const snap = await get(ref(db, `users/${uid}/blockedUsers`));
-      this.blockedUids.clear();
-      if (snap.exists()) {
-        const val = snap.val() || {};
-        Object.keys(val).forEach((targetId) => {
-          if (val[targetId]) this.blockedUids.add(targetId);
-        });
-      }
     } catch (_) {}
-    return [...this.blockedUids];
-  }
+  });
+}
 
-  isUserBlocked(targetUid) {
-    const cleanTarget = cleanStr(targetUid);
-    return Boolean(cleanTarget && this.blockedUids.has(cleanTarget));
-  }
+function emitFriendsSync() {
+  const snapshotList = chatState.acceptedFriendsList.map((f) => ({
+    ...f,
+    online: Boolean(chatState.onlineByUid[f.uid]),
+    unread: Math.max(0, Number(chatState.unreadByPeer[f.uid] || 0) || 0),
+    blocked: chatState.blockedUids.has(f.uid)
+  }));
+  chatState.friendsSyncListeners.forEach((cb) => {
+    try { cb(snapshotList); } catch (_) {}
+  });
+}
 
-  async blockUser(targetUid, explicitUid = null) {
-    const uid = this.resolveUid(explicitUid);
-    const cleanTarget = cleanStr(targetUid);
-    if (!uid || !cleanTarget || uid === cleanTarget) {
-      return { ok: false, error: "Invalid user." };
-    }
-    try {
-      await update(ref(db, `users/${uid}/blockedUsers`), {
-        [cleanTarget]: true
-      });
-      this.blockedUids.add(cleanTarget);
-      return { ok: true, blockedUid: cleanTarget };
-    } catch (err) {
-      return { ok: false, error: err?.message || "Failed to block user." };
-    }
-  }
+function isAcceptedFriend(peerUid) {
+  const cleanPeer = String(peerUid || "").trim();
+  const me = resolveUid();
+  if (!me || !cleanPeer || me === cleanPeer) return false;
+  return chatState.acceptedFriendUids.has(cleanPeer);
+}
 
-  async unblockUser(targetUid, explicitUid = null) {
-    const uid = this.resolveUid(explicitUid);
-    const cleanTarget = cleanStr(targetUid);
-    if (!uid || !cleanTarget) {
-      return { ok: false, error: "Invalid user." };
-    }
-    try {
-      await update(ref(db, `users/${uid}/blockedUsers`), {
-        [cleanTarget]: null
-      });
-      this.blockedUids.delete(cleanTarget);
-      return { ok: true, unblockedUid: cleanTarget };
-    } catch (err) {
-      return { ok: false, error: err?.message || "Failed to unblock user." };
-    }
-  }
+function isUserBlocked(peerUid) {
+  return chatState.blockedUids.has(String(peerUid || "").trim());
+}
 
-  async reportUser(targetUid, reason = "Abusive or spam behavior", context = {}, explicitUid = null) {
-    const uid = this.resolveUid(explicitUid);
-    const cleanTarget = cleanStr(targetUid);
-    const cleanReason = cleanStr(reason) || "Abusive or spam behavior";
-    if (!uid || !cleanTarget) {
-      return { ok: false, error: "Invalid report target." };
-    }
-    try {
-      const reportRef = push(ref(db, "reports"));
-      await set(reportRef, {
-        reporterUid: uid,
-        reportedUid: cleanTarget,
-        reason: cleanReason.slice(0, 200),
-        threadId: context.threadId || this.activeThreadId || null,
-        createdAt: Date.now()
-      });
-      return { ok: true, reportId: reportRef.key };
-    } catch (err) {
-      return { ok: false, error: err?.message || "Failed to submit report." };
-    }
-  }
+function clearThreadListeners() {
+  chatState.threadUnsubs.forEach((fn) => {
+    try { fn(); } catch (_) {}
+  });
+  chatState.threadUnsubs = [];
+}
 
-  async mountDirectChat(peerUid, currentUid = null) {
-    this.unmountDirectChat();
+function clearRoomChatListeners() {
+  chatState.roomChatUnsubs.forEach((fn) => {
+    try { fn(); } catch (_) {}
+  });
+  chatState.roomChatUnsubs = [];
+  chatState.activeRoomChatId = "";
+}
 
-    const me = this.resolveUid(currentUid);
-    const peer = cleanStr(peerUid);
-    if (!me || !peer || me === peer) {
-      return false;
-    }
+function clearAllSubscriptions() {
+  clearThreadListeners();
+  clearRoomChatListeners();
+  chatState.unsubs.forEach((fn) => {
+    try { fn(); } catch (_) {}
+  });
+  chatState.unsubs = [];
+}
 
-    await this.refreshBlockedList(me);
+async function setupSelfPresence(uid) {
+  if (!db || !uid) return;
+  const statusRef = ref(db, `presence/${uid}`);
+  await set(statusRef, {
+    online: true,
+    lastSeen: Date.now()
+  }).catch(() => {});
 
-    const threadId = getDirectThreadId(me, peer);
-    this.currentUid = me;
-    this.activePeerUid = peer;
-    this.activeThreadId = threadId;
-    this.clearUnread(`dm:${threadId}`);
+  try {
+    await onDisconnect(statusRef).set({
+      online: false,
+      lastSeen: Date.now()
+    });
+  } catch (_) {}
+}
 
-    this.peerPresenceRef = ref(db, `presence/${peer}`);
-    this.peerPresenceCb = (snap) => {
-      const pVal = snap.exists() ? snap.val() : null;
-      this.peerOnline = Boolean(pVal?.online);
-      this.emitPresence(peer, this.peerOnline);
-    };
-    onValue(this.peerPresenceRef, this.peerPresenceCb);
+function parseAcceptedFriends(rawFriends, rawProfiles = {}) {
+  const list = [];
+  const uidSet = new Set();
 
-    this.dmQuery = query(
-      ref(db, `directMessages/${threadId}/messages`),
-      limitToLast(50)
-    );
-    this.dmChildAddedCb = (snap) => {
-      if (this.activeThreadId !== threadId) return;
-      const val = snap.val();
-      if (!val || typeof val !== "object") return;
-      if (val.senderUid && this.blockedUids.has(val.senderUid)) return;
+  const pushFriendEntry = (uidRaw, entryRaw) => {
+    const cleanUid = String(uidRaw || "").trim();
+    if (!cleanUid || cleanUid === chatState.currentUid) return;
 
-      const dedupeKey = `dm:${threadId}:${snap.key}`;
-      if (!this.seenMessageKeys.has(dedupeKey)) {
-        this.seenMessageKeys.add(dedupeKey);
-        this.recordIncomingUnread(`dm:${threadId}`, val.senderUid);
+    if (entryRaw && typeof entryRaw === "object") {
+      const statusStr = String(entryRaw.status || "accepted").toLowerCase().trim();
+      if (statusStr && statusStr !== "accepted" && statusStr !== "friend" && statusStr !== "friends") {
+        return;
       }
+      if (entryRaw.accepted === false || entryRaw.isFriend === false) {
+        return;
+      }
+    } else if (entryRaw === false || entryRaw === null || entryRaw === undefined) {
+      return;
+    }
 
-      this.emitMessage({
-        id: snap.key,
-        channel: "direct",
-        threadId,
-        peerUid: peer,
-        ...val
-      });
-    };
-    onChildAdded(this.dmQuery, this.dmChildAddedCb);
+    if (uidSet.has(cleanUid)) return;
+    uidSet.add(cleanUid);
 
-    return true;
+    const prof = rawProfiles[cleanUid] || {};
+    const nameVal =
+      (typeof entryRaw === "object" && (entryRaw.name || entryRaw.displayName)) ||
+      prof.name ||
+      prof.displayName ||
+      `Friend ${list.length + 1}`;
+    const avatarVal =
+      (typeof entryRaw === "object" && entryRaw.avatar) ||
+      prof.avatar ||
+      "👑";
+
+    list.push({
+      uid: cleanUid,
+      name: String(nameVal),
+      avatar: String(avatarVal)
+    });
+  };
+
+  if (Array.isArray(rawFriends)) {
+    rawFriends.forEach((item, idx) => {
+      if (typeof item === "string") {
+        pushFriendEntry(item, { status: "accepted", name: `Friend ${idx + 1}` });
+      } else if (item && typeof item === "object" && item.uid) {
+        pushFriendEntry(item.uid, item);
+      }
+    });
+  } else if (rawFriends && typeof rawFriends === "object") {
+    Object.entries(rawFriends).forEach(([k, v]) => {
+      if (v && typeof v === "object" && v.uid) {
+        pushFriendEntry(v.uid, v);
+      } else {
+        pushFriendEntry(k, v);
+      }
+    });
   }
 
-  async sendDirectMessage(textOrEmoji, peerUid = null, senderName = "") {
-    const me = this.resolveUid();
-    const target = cleanStr(peerUid) || this.activePeerUid;
-    if (!me || !target || me === target) {
-      return { ok: false, error: "Invalid chat recipient." };
-    }
-    if (this.isUserBlocked(target)) {
-      return { ok: false, error: "Unblock user before sending messages." };
-    }
+  return { uidSet, list };
+}
 
-    const cleanText = cleanStr(textOrEmoji).slice(0, MAX_TEXT_LENGTH);
-    if (!cleanText) {
-      return { ok: false, error: "Message cannot be empty." };
-    }
+function attachPresenceWatchers(friendUids) {
+  if (!db) return;
+  friendUids.forEach((fUid) => {
+    const pRef = ref(db, `presence/${fUid}`);
+    const unsub = onValue(pRef, (snap) => {
+      const val = snap.val() || {};
+      const online = Boolean(val.online);
+      chatState.onlineByUid[fUid] = online;
+      emitPresence({ peerUid: fUid, online, lastSeen: val.lastSeen || 0 });
+      emitFriendsSync();
+    });
+    chatState.unsubs.push(unsub);
+  });
+}
 
-    const threadId = getDirectThreadId(me, target);
-    try {
-      const msgRef = push(ref(db, `directMessages/${threadId}/messages`));
-      const payload = {
-        senderUid: me,
-        recipientUid: target,
-        senderName: cleanStr(senderName) || auth.currentUser?.displayName || "Player",
-        text: cleanText,
-        type: "text",
-        createdAt: Date.now()
+function attachUnreadWatchers(me, friendUids) {
+  if (!db || !me) return;
+  friendUids.forEach((fUid) => {
+    const uRef = ref(db, `lobbyFriendChatsUnread/${me}/${fUid}`);
+    const unsub = onValue(uRef, (snap) => {
+      const count = Math.max(0, Math.floor(Number(snap.val() ?? 0) || 0));
+      chatState.unreadByPeer[fUid] = count;
+      recalculateTotalUnread();
+      emitFriendsSync();
+    });
+    chatState.unsubs.push(unsub);
+  });
+}
+
+async function initUserChatSync(uidOverride = "") {
+  const uid = String(uidOverride || resolveUid()).trim();
+  if (!uid || !db) return;
+  if (chatState.currentUid === uid && chatState.unsubs.length > 0) return;
+
+  clearAllSubscriptions();
+  chatState.currentUid = uid;
+  await setupSelfPresence(uid);
+
+  let publicUsersMap = {};
+  try {
+    const usersSnap = await get(ref(db, "publicUsers"));
+    if (usersSnap.exists()) publicUsersMap = usersSnap.val() || {};
+  } catch (_) {}
+
+  const unsubUsers = onValue(ref(db, "publicUsers"), (snap) => {
+    publicUsersMap = snap.val() || {};
+    chatState.acceptedFriendsList = chatState.acceptedFriendsList.map((f) => {
+      const uInfo = publicUsersMap[f.uid] || {};
+      return {
+        ...f,
+        name: uInfo.name || uInfo.displayName || f.name,
+        avatar: uInfo.avatar || f.avatar
       };
-      await set(msgRef, payload);
-      return { ok: true, id: msgRef.key, threadId, ...payload };
-    } catch (err) {
-      return { ok: false, error: err?.message || "Failed to send private message." };
+    });
+    emitFriendsSync();
+  });
+  chatState.unsubs.push(unsubUsers);
+
+  const unsubBlocks = onValue(ref(db, `users/${uid}/blockedUsers`), (snap) => {
+    const raw = snap.val() || {};
+    const nextBlocks = new Set();
+    if (Array.isArray(raw)) {
+      raw.forEach((x) => {
+        if (x && typeof x === "string") nextBlocks.add(x.trim());
+        else if (x && typeof x === "object" && x.uid && x.blocked !== false) nextBlocks.add(String(x.uid).trim());
+      });
+    } else if (raw && typeof raw === "object") {
+      Object.entries(raw).forEach(([k, v]) => {
+        if (v === true || (v && typeof v === "object" && v.blocked !== false)) {
+          nextBlocks.add(String(k).trim());
+        }
+      });
     }
+    chatState.blockedUids = nextBlocks;
+    recalculateTotalUnread();
+    emitFriendsSync();
+  });
+  chatState.unsubs.push(unsubBlocks);
+
+  const unsubFriends = onValue(ref(db, `users/${uid}/friends`), (snap) => {
+    const rawFriends = snap.exists() ? snap.val() : window.currentRoyalProfile?.friends;
+    const { uidSet, list } = parseAcceptedFriends(rawFriends, publicUsersMap);
+    chatState.acceptedFriendUids = uidSet;
+    chatState.acceptedFriendsList = list;
+
+    if (chatState.activePeerUid && !uidSet.has(chatState.activePeerUid)) {
+      unmountDirectChat();
+    }
+
+    attachPresenceWatchers(Array.from(uidSet));
+    attachUnreadWatchers(uid, Array.from(uidSet));
+    recalculateTotalUnread();
+    emitFriendsSync();
+  });
+  chatState.unsubs.push(unsubFriends);
+}
+
+async function clearUnread(threadKeyOrPeerUid) {
+  const me = resolveUid();
+  if (!me || !db) return;
+  let peerUid = String(threadKeyOrPeerUid || "").trim();
+  if (peerUid.startsWith("dm:")) {
+    const parts = peerUid.slice(3).split("__");
+    peerUid = parts.find((p) => p && p !== me) || "";
+  }
+  if (!peerUid || !isAcceptedFriend(peerUid)) return;
+  chatState.unreadByPeer[peerUid] = 0;
+  await set(ref(db, `lobbyFriendChatsUnread/${me}/${peerUid}`), 0).catch(() => {});
+  recalculateTotalUnread();
+  emitFriendsSync();
+}
+
+async function mountDirectChat(peerUid) {
+  const me = resolveUid();
+  const cleanPeer = String(peerUid || "").trim();
+  await initUserChatSync(me);
+
+  clearThreadListeners();
+  chatState.activePeerUid = "";
+  chatState.activeThreadId = "";
+
+  if (!me || !cleanPeer || !db) {
+    return { ok: false, error: "Sign in required." };
   }
 
-  unmountDirectChat() {
-    if (this.dmQuery && this.dmChildAddedCb) {
-      try {
-        off(this.dmQuery, "child_added", this.dmChildAddedCb);
-      } catch (_) {}
-    }
-    if (this.peerPresenceRef && this.peerPresenceCb) {
-      try {
-        off(this.peerPresenceRef, "value", this.peerPresenceCb);
-      } catch (_) {}
-    }
-
-    this.dmQuery = null;
-    this.dmChildAddedCb = null;
-    this.peerPresenceRef = null;
-    this.peerPresenceCb = null;
-    this.activePeerUid = null;
-    this.activeThreadId = null;
-    this.peerOnline = false;
+  if (!isAcceptedFriend(cleanPeer)) {
+    return { ok: false, error: "Only accepted friends can chat here." };
   }
 
-  getStatus() {
-    return {
-      currentUid: this.resolveUid(),
-      activePeerUid: this.activePeerUid,
-      activeThreadId: this.activeThreadId,
-      peerOnline: this.peerOnline,
-      blockedCount: this.blockedUids.size,
-      unreadCounts: { ...this.unreadCounts },
-      supportsCalls: false,
-      supportsMediaUpload: false
-    };
+  if (isUserBlocked(cleanPeer)) {
+    return { ok: false, error: "Chat access is blocked for this user." };
+  }
+
+  const threadId = getDirectThreadId(me, cleanPeer);
+  if (!threadId) {
+    return { ok: false, error: "Invalid friend chat thread." };
+  }
+
+  chatState.activePeerUid = cleanPeer;
+  chatState.activeThreadId = threadId;
+  await clearUnread(cleanPeer);
+
+  const msgsRef = ref(db, `lobbyFriendChats/${threadId}/messages`);
+  const unsubMsgs = onChildAdded(msgsRef, (snap) => {
+    const val = snap.val();
+    if (!val || typeof val !== "object") return;
+    if (chatState.activeThreadId !== threadId) return;
+    if (!isAcceptedFriend(cleanPeer) || isUserBlocked(cleanPeer)) return;
+
+    const senderUid = String(val.senderUid || "");
+    if (senderUid !== me && senderUid !== cleanPeer) return;
+
+    emitMessage({
+      id: snap.key,
+      channel: "direct",
+      scope: "lobby_friends",
+      threadId,
+      peerUid: cleanPeer,
+      senderUid,
+      senderName: val.senderName || "Friend",
+      text: String(val.text || ""),
+      createdAt: Number(val.createdAt || 0) || Date.now()
+    });
+  });
+
+  chatState.threadUnsubs.push(unsubMsgs);
+  return { ok: true, threadId };
+}
+
+function unmountDirectChat() {
+  clearThreadListeners();
+  chatState.activePeerUid = "";
+  chatState.activeThreadId = "";
+}
+
+async function sendDirectMessage(rawText, recipientUidOverride = "", senderNameOverride = "") {
+  const me = resolveUid();
+  const peerUid = String(recipientUidOverride || chatState.activePeerUid || "").trim();
+  const cleanText = String(rawText || "").trim().slice(0, 300);
+
+  if (!me || !db) {
+    return { ok: false, error: "Please sign in first." };
+  }
+  if (!cleanText) {
+    return { ok: false, error: "Message cannot be empty." };
+  }
+  if (!peerUid || !isAcceptedFriend(peerUid)) {
+    return { ok: false, error: "You can only message accepted friends." };
+  }
+  if (isUserBlocked(peerUid)) {
+    return { ok: false, error: "Cannot send message while blocked." };
+  }
+
+  try {
+    const [myFriendSnap, theirFriendSnap, myBlockSnap, theirBlockSnap] = await Promise.all([
+      get(ref(db, `users/${me}/friends/${peerUid}`)),
+      get(ref(db, `users/${peerUid}/friends/${me}`)),
+      get(ref(db, `users/${me}/blockedUsers/${peerUid}`)),
+      get(ref(db, `users/${peerUid}/blockedUsers/${me}`))
+    ]);
+
+    const acceptedBothSides = Boolean(myFriendSnap.exists() && theirFriendSnap.exists());
+    const blockedEitherSide = Boolean(myBlockSnap.exists() || theirBlockSnap.exists());
+
+    if (!acceptedBothSides) {
+      chatState.acceptedFriendUids.delete(peerUid);
+      chatState.acceptedFriendsList = chatState.acceptedFriendsList.filter((f) => f.uid !== peerUid);
+      emitFriendsSync();
+      return { ok: false, error: "Only accepted friends can exchange messages." };
+    }
+    if (blockedEitherSide) {
+      return { ok: false, error: "Chat access is unavailable between blocked users." };
+    }
+  } catch (_) {}
+
+  const threadId = getDirectThreadId(me, peerUid);
+  const senderName =
+    String(
+      senderNameOverride ||
+      window.currentRoyalProfile?.name ||
+      document.getElementById("display-name")?.textContent ||
+      "Player"
+    ).trim() || "Player";
+
+  const nowTs = Date.now();
+  const msgRef = push(ref(db, `lobbyFriendChats/${threadId}/messages`));
+  await set(msgRef, {
+    senderUid: me,
+    recipientUid: peerUid,
+    senderName,
+    text: cleanText,
+    createdAt: nowTs
+  });
+
+  try {
+    const peerActiveRef = ref(db, `lobbyFriendChatsActiveThread/${peerUid}`);
+    const activeSnap = await get(peerActiveRef);
+    const peerViewingThisThread = activeSnap.exists() && String(activeSnap.val() || "") === threadId;
+    if (!peerViewingThisThread) {
+      const unreadRef = ref(db, `lobbyFriendChatsUnread/${peerUid}/${me}`);
+      const currUnreadSnap = await get(unreadRef);
+      const currCount = Math.max(0, Math.floor(Number(currUnreadSnap.val() ?? 0) || 0));
+      await set(unreadRef, currCount + 1);
+    }
+  } catch (_) {}
+
+  return { ok: true, id: msgRef.key, threadId };
+}
+
+// Room-Scoped Private Room Lobby Chat (Strictly isolated from Lobby Friends Chat)
+async function mountRoomChat(roomId) {
+  const cleanRoom = String(roomId || "").trim().toUpperCase();
+  clearRoomChatListeners();
+  if (!cleanRoom || !db) return { ok: false };
+
+  chatState.activeRoomChatId = cleanRoom;
+  const msgsRef = ref(db, `rooms/${cleanRoom}/lobbyChat`);
+  const unsub = onChildAdded(msgsRef, (snap) => {
+    if (chatState.activeRoomChatId !== cleanRoom) return;
+    const val = snap.val();
+    if (!val || typeof val !== "object") return;
+    emitMessage({
+      id: snap.key,
+      channel: "room",
+      scope: "private_room",
+      roomId: cleanRoom,
+      senderUid: String(val.senderUid || ""),
+      senderName: String(val.senderName || "Player"),
+      text: String(val.text || ""),
+      createdAt: Number(val.createdAt || 0) || Date.now()
+    });
+  });
+  chatState.roomChatUnsubs.push(unsub);
+  return { ok: true, roomId: cleanRoom };
+}
+
+function unmountRoomChat() {
+  clearRoomChatListeners();
+}
+
+async function sendRoomMessage(roomId, rawText, senderNameOverride = "") {
+  const cleanRoom = String(roomId || chatState.activeRoomChatId || "").trim().toUpperCase();
+  const me = resolveUid();
+  const cleanText = String(rawText || "").trim().slice(0, 240);
+
+  if (!cleanRoom || !me || !db) {
+    return { ok: false, error: "Room not connected." };
+  }
+  if (!cleanText) {
+    return { ok: false, error: "Message cannot be empty." };
+  }
+
+  const senderName =
+    String(
+      senderNameOverride ||
+      window.currentRoyalProfile?.name ||
+      document.getElementById("display-name")?.textContent ||
+      "Player"
+    ).trim() || "Player";
+
+  const msgRef = push(ref(db, `rooms/${cleanRoom}/lobbyChat`));
+  await set(msgRef, {
+    senderUid: me,
+    senderName,
+    text: cleanText,
+    createdAt: Date.now()
+  });
+  return { ok: true, id: msgRef.key };
+}
+
+// Real Firebase Private Room Invitations
+async function sendRoomInvite(roomId, targetUid, hostName = "", maxPlayers = 4) {
+  const cleanRoom = String(roomId || "").trim().toUpperCase();
+  const cleanTarget = String(targetUid || "").trim();
+  const me = resolveUid();
+
+  if (!cleanRoom || !cleanTarget || !me || !db) {
+    return { ok: false, error: "Unable to send invite." };
+  }
+  if (!isAcceptedFriend(cleanTarget) || isUserBlocked(cleanTarget)) {
+    return { ok: false, error: "You can only invite accepted friends." };
+  }
+
+  const inviteObj = {
+    roomId: cleanRoom,
+    hostUid: me,
+    hostName: String(hostName || window.currentRoyalProfile?.name || "Room Host"),
+    targetUid: cleanTarget,
+    maxPlayers: maxPlayers === 2 ? 2 : 4,
+    status: "invited",
+    updatedAt: Date.now()
+  };
+
+  await set(ref(db, `roomInvites/${cleanTarget}/${cleanRoom}`), inviteObj);
+  await set(ref(db, `rooms/${cleanRoom}/invites/${cleanTarget}`), inviteObj);
+  return { ok: true, invite: inviteObj };
+}
+
+function subscribeToRoomInvitesForRoom(roomId, cb) {
+  const cleanRoom = String(roomId || "").trim().toUpperCase();
+  if (!cleanRoom || !db || typeof cb !== "function") return () => {};
+  const rRef = ref(db, `rooms/${cleanRoom}/invites`);
+  return onValue(rRef, (snap) => {
+    cb(snap.val() || {});
+  });
+}
+
+function subscribeToMyIncomingInvites(cb) {
+  const me = resolveUid();
+  if (!me || !db || typeof cb !== "function") return () => {};
+  const iRef = ref(db, `roomInvites/${me}`);
+  return onValue(iRef, (snap) => {
+    cb(snap.val() || {});
+  });
+}
+
+async function respondToRoomInvite(roomId, status) {
+  const cleanRoom = String(roomId || "").trim().toUpperCase();
+  const me = resolveUid();
+  const cleanStatus = status === "accepted" ? "accepted" : "declined";
+  if (!cleanRoom || !me || !db) return { ok: false };
+
+  await update(ref(db, `roomInvites/${me}/${cleanRoom}`), {
+    status: cleanStatus,
+    respondedAt: Date.now()
+  }).catch(() => {});
+
+  await update(ref(db, `rooms/${cleanRoom}/invites/${me}`), {
+    status: cleanStatus,
+    respondedAt: Date.now()
+  }).catch(() => {});
+
+  return { ok: true, status: cleanStatus };
+}
+
+async function getPeerOnlineStatus(peerUid) {
+  const cleanPeer = String(peerUid || "").trim();
+  if (!cleanPeer) return { online: false, lastSeen: 0 };
+  if (typeof chatState.onlineByUid[cleanPeer] === "boolean") {
+    return { online: chatState.onlineByUid[cleanPeer], lastSeen: 0 };
+  }
+  if (!db) return { online: false, lastSeen: 0 };
+  try {
+    const snap = await get(ref(db, `presence/${cleanPeer}`));
+    const val = snap.val() || {};
+    const online = Boolean(val.online);
+    chatState.onlineByUid[cleanPeer] = online;
+    return { online, lastSeen: Number(val.lastSeen || 0) || 0 };
+  } catch (_) {
+    return { online: false, lastSeen: 0 };
   }
 }
 
-const instance = new LudoPrivateChatManager();
-
-auth.onAuthStateChanged((user) => {
-  if (user?.uid) {
-    instance.currentUid = user.uid;
-    instance.setUserOnlineStatus(true, user.uid);
-    instance.refreshBlockedList(user.uid);
+async function blockUser(targetUid) {
+  const me = resolveUid();
+  const cleanTarget = String(targetUid || "").trim();
+  if (!me || !cleanTarget || me === cleanTarget || !db) {
+    return { ok: false, error: "Invalid user." };
   }
-});
-
-window.addEventListener("beforeunload", () => {
-  if (instance.currentUid) {
-    instance.setUserOnlineStatus(false, instance.currentUid);
+  await set(ref(db, `users/${me}/blockedUsers/${cleanTarget}`), {
+    blocked: true,
+    blockedAt: Date.now()
+  });
+  chatState.blockedUids.add(cleanTarget);
+  if (chatState.activePeerUid === cleanTarget) {
+    unmountDirectChat();
   }
-});
+  recalculateTotalUnread();
+  emitFriendsSync();
+  return { ok: true };
+}
 
-window.LudoTextChat = instance;
-export default instance;
+async function unblockUser(targetUid) {
+  const me = resolveUid();
+  const cleanTarget = String(targetUid || "").trim();
+  if (!me || !cleanTarget || !db) {
+    return { ok: false, error: "Invalid user." };
+  }
+  await remove(ref(db, `users/${me}/blockedUsers/${cleanTarget}`));
+  chatState.blockedUids.delete(cleanTarget);
+  recalculateTotalUnread();
+  emitFriendsSync();
+  return { ok: true };
+}
+
+async function removeFriend(targetUid) {
+  const me = resolveUid();
+  const cleanTarget = String(targetUid || "").trim();
+  if (!me || !cleanTarget || !db) {
+    return { ok: false, error: "Invalid friend." };
+  }
+  await remove(ref(db, `users/${me}/friends/${cleanTarget}`));
+  await remove(ref(db, `lobbyFriendChatsUnread/${me}/${cleanTarget}`));
+  chatState.acceptedFriendUids.delete(cleanTarget);
+  chatState.acceptedFriendsList = chatState.acceptedFriendsList.filter((f) => f.uid !== cleanTarget);
+  if (chatState.activePeerUid === cleanTarget) {
+    unmountDirectChat();
+  }
+  recalculateTotalUnread();
+  emitFriendsSync();
+  return { ok: true };
+}
+
+async function reportUser(targetUid, reason = "") {
+  const me = resolveUid();
+  const cleanTarget = String(targetUid || "").trim();
+  if (!me || !cleanTarget || !db) {
+    return { ok: false, error: "Unable to report user." };
+  }
+  const repRef = push(ref(db, `moderationReports/lobbyFriendChats/${cleanTarget}`));
+  await set(repRef, {
+    reportedUid: cleanTarget,
+    reporterUid: me,
+    reason: String(reason || "Reported from Lobby Friends Chat").slice(0, 200),
+    createdAt: Date.now()
+  });
+  return { ok: true };
+}
+
+const LudoTextChat = {
+  resolveUid,
+  initUserChatSync,
+  getAcceptedFriends: () =>
+    chatState.acceptedFriendsList.map((f) => ({
+      ...f,
+      online: Boolean(chatState.onlineByUid[f.uid]),
+      unread: Math.max(0, Number(chatState.unreadByPeer[f.uid] || 0) || 0),
+      blocked: chatState.blockedUids.has(f.uid)
+    })),
+  isAcceptedFriend,
+  isUserBlocked,
+  getPeerOnlineStatus,
+  mountDirectChat,
+  unmountDirectChat,
+  sendDirectMessage,
+  mountRoomChat,
+  unmountRoomChat,
+  sendRoomMessage,
+  sendRoomInvite,
+  subscribeToRoomInvitesForRoom,
+  subscribeToMyIncomingInvites,
+  respondToRoomInvite,
+  clearUnread,
+  blockUser,
+  unblockUser,
+  removeFriend,
+  reportUser,
+  getQuickEmojis: () => [...QUICK_EMOJIS],
+  getTotalUnread: () => chatState.totalUnread,
+  onMessage: (cb) => {
+    if (typeof cb === "function") chatState.messageListeners.add(cb);
+    return () => chatState.messageListeners.delete(cb);
+  },
+  onPresenceChange: (cb) => {
+    if (typeof cb === "function") chatState.presenceListeners.add(cb);
+    return () => chatState.presenceListeners.delete(cb);
+  },
+  onUnreadChange: (cb) => {
+    if (typeof cb === "function") chatState.unreadListeners.add(cb);
+    return () => chatState.unreadListeners.delete(cb);
+  },
+  onFriendsSync: (cb) => {
+    if (typeof cb === "function") chatState.friendsSyncListeners.add(cb);
+    return () => chatState.friendsSyncListeners.delete(cb);
+  }
+};
+
+window.LudoTextChat = LudoTextChat;
+
+if (auth && typeof auth.onAuthStateChanged === "function") {
+  auth.onAuthStateChanged((user) => {
+    if (user?.uid) {
+      initUserChatSync(user.uid).catch(() => {});
+    } else {
+      clearAllSubscriptions();
+      chatState.currentUid = "";
+      chatState.acceptedFriendUids.clear();
+      chatState.acceptedFriendsList = [];
+      chatState.unreadByPeer = {};
+      chatState.totalUnread = 0;
+      recalculateTotalUnread();
+      emitFriendsSync();
+    }
+  });
+}
+
+export default LudoTextChat;
