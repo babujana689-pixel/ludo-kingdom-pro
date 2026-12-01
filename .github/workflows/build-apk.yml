@@ -1,4 +1,3 @@
-
 name: Build Ludo Adda Pro Debug APK
 
 on:
@@ -25,14 +24,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Grant Execute Permission
-        run: chmod +x gradlew
+        with:
+          gradle-version: '8.9'
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: gradle assembleDebug --stacktrace
 
       - name: Upload Debug APK
         if: success()
