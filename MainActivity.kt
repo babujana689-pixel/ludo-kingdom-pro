@@ -1,205 +1,369 @@
 package com.ludoaddapro.app
 
+import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
-import com.google.android.gms.ads.OnUserEarnedRewardListener
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TAG = "LudoAddaAdBridge"
+        private const val TRUSTED_ORIGIN = "https://babujana689-pixel.github.io"
+        private const val TRUSTED_GAME_URL = "https://babujana689-pixel.github.io/ludo-kingdom-pro/"
+        private const val TRUSTED_PATH_PREFIX = "/ludo-kingdom-pro"
+
+        // Official Google AdMob Rewarded Test Ad Unit ID (Test Ads Only)
+        private const val REWARDED_TEST_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+    }
 
     private lateinit var webView: WebView
     private var rewardedAd: RewardedAd? = null
     private var isLoadingAd = false
+    private var earnedInCurrentSession = false
+    private var activeSessionUid: String = ""
+    private var activeSessionId: String = ""
+    private var pendingPermissionRequest: PermissionRequest? = null
 
-    // Replace with your live Rewarded Ad Unit ID in production
-    private val rewardedAdUnitId = "ca-app-pub-3940256099942544/5224354917"
+    private val audioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val req = pendingPermissionRequest
+            pendingPermissionRequest = null
+            if (req != null) {
+                if (granted) {
+                    req.grant(req.resources)
+                } else {
+                    req.deny()
+                }
+            }
+        }
 
-    // Replace with your live LUDO ADDA hosted URL
-    private val gameUrl = "https://babujana689-pixel.github.io/ludo-adda/"
+    private fun isTrustedGameUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return try {
+            val uri = Uri.parse(rawUrl.trim())
+            val scheme = uri.scheme?.lowercase() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            val path = uri.path ?: ""
+            scheme == "https" &&
+                host == "babujana689-pixel.github.io" &&
+                (path == TRUSTED_PATH_PREFIX || path.startsWith("$TRUSTED_PATH_PREFIX/"))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isWebViewOnTrustedDomain(): Boolean {
+        if (!::webView.isInitialized) return false
+        val currentUrl = webView.url
+        return isTrustedGameUrl(currentUrl)
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        webView = WebView(this)
-        setContentView(webView)
+        setContentView(R.layout.activity_main)
 
         MobileAds.initialize(this) {}
 
-        val settings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.javaScriptCanOpenWindowsAutomatically = true
-        settings.setSupportMultipleWindows(true)
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        webView = findViewById(R.id.webView)
+        setupWebView()
+        loadRewardedAd()
+        webView.loadUrl(TRUSTED_GAME_URL)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+            setSupportMultipleWindows(false)
+            userAgentString = "$userAgentString LudoAddaProAndroid/1.0"
+        }
+
+        webView.addJavascriptInterface(LudoAdBridge(), "LudoAdBridge")
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                if (!isWebViewOnTrustedDomain()) {
+                    request.deny()
+                    return
+                }
+                val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                if (!wantsAudio) {
+                    request.deny()
+                    return
+                }
+
+                val hasAudioPerm = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+
+                if (hasAudioPerm) {
+                    request.grant(request.resources)
+                } else {
+                    pendingPermissionRequest = request
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                return false
+                val targetUrl = request?.url?.toString() ?: return true
+                if (isTrustedGameUrl(targetUrl)) {
+                    return false
+                }
+                try {
+                    val uri = Uri.parse(targetUrl)
+                    if (uri.scheme == "https" || uri.scheme == "http") {
+                        val intent = Intent(Intent.ACTION_VIEW, uri)
+                        startActivity(intent)
+                    }
+                } catch (_: Exception) {
+                }
+                return true
             }
         }
-        webView.webChromeClient = WebChromeClient()
-
-        webView.addJavascriptInterface(AdBridge(this), "LudoAdBridge")
-
-        loadRewardedAd()
-        webView.loadUrl(gameUrl)
     }
 
-    private fun loadRewardedAd(onLoaded: (() -> Unit)? = null) {
-        if (isLoadingAd || rewardedAd != null) {
-            onLoaded?.invoke()
-            return
+    private fun evalJs(script: String) {
+        runOnUiThread {
+            if (!::webView.isInitialized) return@runOnUiThread
+            if (!isWebViewOnTrustedDomain()) return@runOnUiThread
+            webView.evaluateJavascript(script, null)
         }
+    }
+
+    private fun emitNativeAdStatus(status: String) {
+        val safeStatus = JSONObject.quote(status)
+        evalJs("window.onNativeRewardedAdStatus && window.onNativeRewardedAdStatus($safeStatus);")
+    }
+
+    private fun emitNativeAdEarned() {
+        earnedInCurrentSession = true
+        evalJs("window.onNativeRewardedAdEarned && window.onNativeRewardedAdEarned();")
+    }
+
+    private fun emitNativeAdClosed(earned: Boolean) {
+        val flag = if (earned) "true" else "false"
+        evalJs("window.onNativeRewardedAdClosed && window.onNativeRewardedAdClosed($flag);")
+    }
+
+    private fun emitNativeAdError(message: String) {
+        val safeMsg = JSONObject.quote(message)
+        evalJs("window.onNativeRewardedAdError && window.onNativeRewardedAdError($safeMsg);")
+    }
+
+    private fun resetSessionState() {
+        earnedInCurrentSession = false
+        activeSessionUid = ""
+        activeSessionId = ""
+    }
+
+    private fun loadRewardedAd(uid: String = "", customData: String = "") {
+        if (isLoadingAd || rewardedAd != null) return
         isLoadingAd = true
+        emitNativeAdStatus("loading")
 
         val adRequest = AdRequest.Builder().build()
         RewardedAd.load(
             this,
-            rewardedAdUnitId,
+            REWARDED_TEST_AD_UNIT_ID,
             adRequest,
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) {
                     isLoadingAd = false
                     rewardedAd = ad
-                    onLoaded?.invoke()
+                    applySsvOptions(ad, uid, customData)
+                    notifyWeb("onRewardedAdLoaded", JSONObject().put("ready", true))
                 }
 
                 override fun onAdFailedToLoad(adError: LoadAdError) {
                     isLoadingAd = false
                     rewardedAd = null
+                    Log.w(TAG, "Rewarded ad failed to load: code=${adError.code}, msg=${adError.message}")
+                    emitNativeAdError("Ad Not Available")
+                    notifyWeb(
+                        "onRewardedAdFailed",
+                        JSONObject()
+                            .put("reason", "load_failed")
+                            .put("message", "Ad Not Available")
+                    )
                 }
             }
         )
     }
 
-    private fun notifyWeb(jsCode: String) {
-        runOnUiThread {
-            if (::webView.isInitialized) {
-                webView.evaluateJavascript(jsCode, null)
-            }
+    private fun applySsvOptions(ad: RewardedAd, uid: String, customData: String) {
+        if (uid.isBlank() && customData.isBlank()) return
+        val optionsBuilder = ServerSideVerificationOptions.Builder()
+        if (uid.isNotBlank()) {
+            optionsBuilder.setUserId(uid)
         }
+        if (customData.isNotBlank()) {
+            optionsBuilder.setCustomData(customData)
+        }
+        ad.setServerSideVerificationOptions(optionsBuilder.build())
     }
 
-    fun triggerRewardedAd(uid: String, customData: String) {
-        val cleanUid = uid.trim()
-        if (cleanUid.isEmpty()) {
-            notifyWeb("window.onNativeRewardedAdError?.('Missing user ID');")
-            return
-        }
-
+    private fun showRewardedAdInternal(uid: String, customData: String) {
         runOnUiThread {
-            val ad = rewardedAd
-            if (ad == null) {
-                notifyWeb("window.onNativeRewardedAdStatus?.('loading');")
-                loadRewardedAd {
-                    val loadedAd = rewardedAd
-                    if (loadedAd == null) {
-                        notifyWeb("window.onNativeRewardedAdError?.('Ad not ready yet. Please try again.');")
-                    } else {
-                        showLoadedRewardedAd(loadedAd, cleanUid, customData)
-                    }
-                }
+            if (!isWebViewOnTrustedDomain()) {
+                Log.w(TAG, "Blocked showRewardedAd from untrusted origin: ${webView.url}")
+                resetSessionState()
+                emitNativeAdError("Ad Not Available")
                 return@runOnUiThread
             }
 
-            showLoadedRewardedAd(ad, cleanUid, customData)
+            val cleanUid = uid.trim()
+            val cleanCustomData = customData.trim()
+            if (cleanUid.isEmpty() || cleanCustomData.isEmpty()) {
+                resetSessionState()
+                emitNativeAdError("Ad Not Available")
+                return@runOnUiThread
+            }
+
+            earnedInCurrentSession = false
+            activeSessionUid = cleanUid
+            activeSessionId = cleanCustomData
+
+            val currentAd = rewardedAd
+            if (currentAd == null) {
+                resetSessionState()
+                emitNativeAdError("Ad Not Available")
+                notifyWeb(
+                    "onRewardedAdFailed",
+                    JSONObject()
+                        .put("reason", "not_ready")
+                        .put("message", "Ad Not Available")
+                )
+                loadRewardedAd(cleanUid, cleanCustomData)
+                return@runOnUiThread
+            }
+
+            applySsvOptions(currentAd, cleanUid, cleanCustomData)
+
+            currentAd.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdShowedFullScreenContent() {
+                    emitNativeAdStatus("showing")
+                }
+
+                override fun onAdDismissedFullScreenContent() {
+                    rewardedAd = null
+                    val wasEarned = earnedInCurrentSession
+                    resetSessionState()
+                    emitNativeAdClosed(wasEarned)
+                    notifyWeb("onRewardedAdClosed", JSONObject().put("closed", wasEarned))
+                    loadRewardedAd()
+                }
+
+                override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                    rewardedAd = null
+                    resetSessionState()
+                    Log.w(TAG, "Rewarded ad failed to show: code=${adError.code}, msg=${adError.message}")
+                    emitNativeAdError("Ad Not Available")
+                    notifyWeb(
+                        "onRewardedAdFailed",
+                        JSONObject()
+                            .put("reason", "show_failed")
+                            .put("message", "Ad Not Available")
+                    )
+                    loadRewardedAd()
+                }
+            }
+
+            currentAd.show(this) { rewardItem ->
+                emitNativeAdEarned()
+                val payload = JSONObject()
+                    .put("uid", cleanUid)
+                    .put("sessionId", cleanCustomData)
+                    .put("type", rewardItem.type)
+                    .put("amount", rewardItem.amount)
+                notifyWeb("onAdRewardEarned", payload)
+            }
         }
     }
 
-    private fun showLoadedRewardedAd(ad: RewardedAd, uid: String, customData: String) {
-        val ssvOptions = ServerSideVerificationOptions.Builder()
-            .setUserId(uid)
-            .setCustomData(customData)
-            .build()
-        ad.setServerSideVerificationOptions(ssvOptions)
-
-        var earnedReward = false
-
-        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-            override fun onAdShowedFullScreenContent() {
-                notifyWeb("window.onNativeRewardedAdStatus?.('showing');")
-            }
-
-            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                rewardedAd = null
-                loadRewardedAd()
-                notifyWeb("window.onNativeRewardedAdError?.('${adError.message.replace("'", "\\'")}');")
-            }
-
-            override fun onAdDismissedFullScreenContent() {
-                rewardedAd = null
-                loadRewardedAd()
-                notifyWeb("window.onNativeRewardedAdClosed?.($earnedReward);")
-            }
+    private fun notifyWeb(eventName: String, payload: JSONObject) {
+        runOnUiThread {
+            if (!::webView.isInitialized || !isWebViewOnTrustedDomain()) return@runOnUiThread
+            val safeJson = JSONObject.quote(payload.toString())
+            val jsCode = """
+                (function() {
+                    try {
+                        var data = JSON.parse($safeJson);
+                        if (typeof window.$eventName === "function") {
+                            window.$eventName(data);
+                        }
+                        window.dispatchEvent(new CustomEvent("$eventName", { detail: data }));
+                    } catch (e) {}
+                })();
+            """.trimIndent()
+            webView.evaluateJavascript(jsCode, null)
         }
-
-        ad.show(this, OnUserEarnedRewardListener {
-            // Coins & Diamonds are credited via Firebase Function `admobSsvReward`
-            earnedReward = true
-            Toast.makeText(this, "Ad completed! Verifying reward...", Toast.LENGTH_SHORT).show()
-            notifyWeb("window.onNativeRewardedAdEarned?.();")
-        })
     }
 
-    inner class AdBridge(private val activity: Activity) {
+    inner class LudoAdBridge {
         @JavascriptInterface
-        fun isNativeAdAvailable(): Boolean {
+        fun isRewardedAdReady(): Boolean {
+            if (!isWebViewOnTrustedDomain()) return false
             return rewardedAd != null
         }
 
         @JavascriptInterface
-        fun showRewardedAd(uid: String, customData: String = "") {
-            triggerRewardedAd(uid, customData)
+        fun preloadRewardedAd(uid: String = "", customData: String = "") {
+            if (!isWebViewOnTrustedDomain()) return
+            runOnUiThread {
+                loadRewardedAd(uid, customData)
+            }
+        }
+
+        @JavascriptInterface
+        fun showRewardedAd(uid: String = "", customData: String = "") {
+            if (!isWebViewOnTrustedDomain()) {
+                runOnUiThread {
+                    resetSessionState()
+                    emitNativeAdError("Ad Not Available")
+                }
+                return
+            }
+            showRewardedAdInternal(uid, customData)
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::webView.isInitialized) {
-            webView.onResume()
-        }
-        if (rewardedAd == null) {
-            loadRewardedAd()
-        }
-    }
-
-    override fun onPause() {
-        if (::webView.isInitialized) {
-            webView.onPause()
-        }
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        if (::webView.isInitialized) {
-            webView.destroy()
-        }
-        super.onDestroy()
-    }
-
-    @Deprecated("Use OnBackPressedDispatcher")
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
@@ -207,5 +371,16 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             super.onBackPressed()
         }
+    }
+
+    override fun onDestroy() {
+        pendingPermissionRequest?.deny()
+        pendingPermissionRequest = null
+        resetSessionState()
+        rewardedAd = null
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
+        super.onDestroy()
     }
 }
