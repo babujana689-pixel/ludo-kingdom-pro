@@ -1,271 +1,521 @@
-// js/sound-fx.js - LUDO ADDA 100% Offline Procedural Royal Music Loops & Realistic Sound Effects
-window.LudoSound = (function () {
-  let ctx = null;
-  let bgmTimer = null;
-  let currentScene = "none"; // "lobby" | "setup" | "board" | "none"
-  let stepIndex = 0;
+// js/sound.js - LUDO ADDA PRO Gentle, Sweet & Family-Friendly Background Music + SFX Engine
+(function () {
+  if (window.LudoSound && window.LudoSound.__isMasterEngine) return;
 
-  // Persistent Audio Settings
-  const STORAGE_KEY = "ludo_adda_audio_v1";
-  let settings = {
+  const STORAGE_KEY_PREFIX = "ludo_adda_pro_sound_v1_";
+  const LEGACY_KEY_PREFIX = "ludo_adda_audio_settings_";
+
+  const DEFAULTS = Object.freeze({
     musicEnabled: true,
     sfxEnabled: true,
-    musicVolume: 0.45,
-    sfxVolume: 0.85
-  };
+    musicVolume: 0.34,
+    sfxVolume: 0.85,
+    masterVolume: 1.0,
+    voiceVolume: 0.85,
+    micMuted: true
+  });
 
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if (saved && typeof saved === "object") {
-      settings = {
-        musicEnabled: typeof saved.musicEnabled === "boolean" ? saved.musicEnabled : settings.musicEnabled,
-        sfxEnabled: typeof saved.sfxEnabled === "boolean" ? saved.sfxEnabled : settings.sfxEnabled,
-        musicVolume: typeof saved.musicVolume === "number"
-          ? Math.max(0, Math.min(1, saved.musicVolume))
-          : settings.musicVolume,
-        sfxVolume: typeof saved.sfxVolume === "number"
-          ? Math.max(0, Math.min(1, saved.sfxVolume))
-          : settings.sfxVolume
-      };
+  // Gentle levels suitable for kids & elders without ear fatigue
+  const CHANNEL_GAIN_SCALE = Object.freeze({
+    login: 0.50,
+    lobby: 0.82,
+    room: 0.74,
+    offline: 0.78,
+    match: 0.32
+  });
+
+  // Sweet, playful pentatonic / major notes (no harsh dissonance)
+  const CHANNELS = Object.freeze({
+    login: {
+      stepMs: 620,
+      notes: [523.25, 659.25, 783.99, 659.25, 440.00, 523.25, 659.25, 587.33]
+    },
+    lobby: {
+      stepMs: 470,
+      notes: [523.25, 659.25, 783.99, 1046.50, 783.99, 659.25, 587.33, 659.25, 440.00, 523.25, 659.25, 587.33]
+    },
+    room: {
+      stepMs: 500,
+      notes: [587.33, 783.99, 880.00, 783.99, 659.25, 587.33, 523.25, 659.25]
+    },
+    offline: {
+      stepMs: 480,
+      notes: [523.25, 587.33, 659.25, 783.99, 880.00, 783.99, 659.25, 523.25]
+    },
+    match: {
+      stepMs: 600,
+      notes: [440.00, 523.25, 659.25, 523.25, 392.00, 440.00, 523.25, 440.00]
     }
-  } catch (e) {}
+  });
 
-  function saveSettings() {
+  let audioCtx = null;
+  let musicBusGain = null;
+  let sfxBusGain = null;
+  let musicLoopTimer = null;
+  let noteIndex = 0;
+  let activeChannel = null;
+  let isUnlocked = false;
+  let pendingChannel = "lobby";
+  let settings = loadSettings();
+
+  function getUidSuffix() {
+    const uid =
+      window.auth?.currentUser?.uid ||
+      window.currentRoyalUser?.uid ||
+      window.currentRoyalProfile?.uid ||
+      "guest";
+    return String(uid).trim() || "guest";
+  }
+
+  function clamp01(val, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(1, Math.max(0, n));
+  }
+
+  function loadSettings() {
+    const suffix = getUidSuffix();
+    const primaryKey = `${STORAGE_KEY_PREFIX}${suffix}`;
+    const legacyKey = `${LEGACY_KEY_PREFIX}${suffix}`;
+    let parsed = null;
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-    } catch (e) {}
-  }
-
-  function ensureCtx() {
-    if (!ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        try {
-          ctx = new AudioCtx();
-        } catch (e) {
-          ctx = null;
-        }
+      const rawPrimary = localStorage.getItem(primaryKey);
+      if (rawPrimary) parsed = JSON.parse(rawPrimary);
+      else {
+        const rawLegacy = localStorage.getItem(legacyKey);
+        if (rawLegacy) parsed = JSON.parse(rawLegacy);
       }
-    }
-    if (ctx && ctx.state === "suspended") {
-      ctx.resume().catch(() => {});
+    } catch (_) {}
+
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULTS };
+
+    return {
+      musicEnabled: typeof parsed.musicEnabled === "boolean" ? parsed.musicEnabled : DEFAULTS.musicEnabled,
+      sfxEnabled: typeof parsed.sfxEnabled === "boolean" ? parsed.sfxEnabled : DEFAULTS.sfxEnabled,
+      musicVolume: clamp01(parsed.musicVolume, DEFAULTS.musicVolume),
+      sfxVolume: clamp01(parsed.sfxVolume, DEFAULTS.sfxVolume),
+      masterVolume: clamp01(parsed.masterVolume, DEFAULTS.masterVolume),
+      voiceVolume: clamp01(parsed.voiceVolume, DEFAULTS.voiceVolume),
+      micMuted: typeof parsed.micMuted === "boolean" ? parsed.micMuted : DEFAULTS.micMuted
+    };
+  }
+
+  function persistSettings() {
+    const suffix = getUidSuffix();
+    try {
+      localStorage.setItem(`${STORAGE_KEY_PREFIX}${suffix}`, JSON.stringify(settings));
+      localStorage.setItem(`${LEGACY_KEY_PREFIX}${suffix}`, JSON.stringify(settings));
+    } catch (_) {}
+    window.__royalAudioSettings = { ...settings };
+    window.dispatchEvent(new CustomEvent("ludo-sound-settings-changed", { detail: { ...settings } }));
+  }
+
+  function ensureAudioContext() {
+    if (audioCtx && musicBusGain && sfxBusGain) return audioCtx;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+
+    try {
+      audioCtx = new Ctx();
+      musicBusGain = audioCtx.createGain();
+      sfxBusGain = audioCtx.createGain();
+
+      musicBusGain.gain.value = 0.0001;
+      sfxBusGain.gain.value = getEffectiveSfxGain();
+
+      musicBusGain.connect(audioCtx.destination);
+      sfxBusGain.connect(audioCtx.destination);
+      return audioCtx;
+    } catch (_) {
+      return null;
     }
   }
 
-  // Play single synthesized note for SFX
-  function playSfxTone(freq, type, duration, baseVol, delay = 0, endFreq = null) {
-    if (!settings.sfxEnabled || settings.sfxVolume <= 0) return;
-    ensureCtx();
-    if (!ctx) return;
-
-    const now = ctx.currentTime + delay;
-    const vol = Math.max(0.001, baseVol * settings.sfxVolume);
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    if (endFreq !== null) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
-    }
-
-    gain.gain.setValueAtTime(vol, now);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + duration + 0.01);
+  function getEffectiveMusicGain(channel = activeChannel) {
+    if (!settings.musicEnabled || settings.masterVolume <= 0 || document.hidden) return 0.0001;
+    const scale = CHANNEL_GAIN_SCALE[channel] ?? 0.78;
+    const raw = settings.masterVolume * settings.musicVolume * scale;
+    return Math.max(0.0001, Math.min(0.62, raw));
   }
 
-  // Soft warm pad/harp tone for Background Music Loops
-  function playBgmNote(freq, type, duration, baseVol) {
-    if (!settings.musicEnabled || settings.musicVolume <= 0) return;
-    ensureCtx();
-    if (!ctx) return;
+  function getEffectiveSfxGain() {
+    if (!settings.sfxEnabled || settings.masterVolume <= 0 || document.hidden) return 0.0001;
+    const raw = settings.masterVolume * settings.sfxVolume;
+    return Math.max(0.0001, Math.min(1.0, raw));
+  }
+
+  function updateBusGainsSmooth(fadeSec = 0.35) {
+    const ctx = ensureAudioContext();
+    if (!ctx || !musicBusGain || !sfxBusGain) return;
+    const now = ctx.currentTime;
+    const targetMusic = getEffectiveMusicGain(activeChannel);
+    const targetSfx = getEffectiveSfxGain();
+
+    musicBusGain.gain.cancelScheduledValues(now);
+    musicBusGain.gain.setValueAtTime(Math.max(0.0001, musicBusGain.gain.value), now);
+    musicBusGain.gain.exponentialRampToValueAtTime(targetMusic, now + fadeSec);
+
+    sfxBusGain.gain.setValueAtTime(targetSfx, now);
+  }
+
+  function clearMusicTimer() {
+    if (musicLoopTimer !== null) {
+      clearInterval(musicLoopTimer);
+      musicLoopTimer = null;
+    }
+  }
+
+  function playSweetNoteStep(channel) {
+    if (!settings.musicEnabled || settings.masterVolume <= 0 || document.hidden) return;
+    const ctx = ensureAudioContext();
+    if (!ctx || ctx.state !== "running" || !musicBusGain) return;
+
+    const spec = CHANNELS[channel] || CHANNELS.lobby;
+    const freq = spec.notes[noteIndex % spec.notes.length];
+    noteIndex = (noteIndex + 1) % spec.notes.length;
 
     const now = ctx.currentTime;
-    const vol = Math.max(0.0005, baseVol * settings.musicVolume);
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const dur = (spec.stepMs / 1000) * 1.45;
 
-    osc.type = type;
+    // Soft marimba/bell-like sine + gentle lowpass filter
+    const osc = ctx.createOscillator();
+    const overtone = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+
+    osc.type = "sine";
     osc.frequency.setValueAtTime(freq, now);
 
-    gain.gain.setValueAtTime(0.0005, now);
-    gain.gain.linearRampToValueAtTime(vol, now + 0.04);
-    gain.gain.exponentialRampToValueAtTime(0.0005, now + duration);
+    overtone.type = "triangle";
+    overtone.frequency.setValueAtTime(freq * 2, now);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    const overtoneGain = ctx.createGain();
+    overtoneGain.gain.setValueAtTime(0.018, now);
+    overtoneGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(channel === "match" ? 650 : 1200, now);
+
+    const peak = channel === "match" ? 0.045 : 0.095;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peak, now + 0.035);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(filter);
+    overtone.connect(overtoneGain);
+    overtoneGain.connect(filter);
+
+    filter.connect(gain);
+    gain.connect(musicBusGain);
+
     osc.start(now);
-    osc.stop(now + duration + 0.02);
+    overtone.start(now);
+    osc.stop(now + dur + 0.04);
+    overtone.stop(now + 0.25);
   }
 
-  // 3 Distinct Royal Musical Scales & Sequences (Looping)
-  const BGM_SCENES = {
-    // 1. Lobby: Royal Fantasy Harp & Strings
-    lobby: {
-      intervalMs: 420,
-      melody: [261.63, 329.63, 392.00, 493.88, 523.25, 493.88, 392.00, 329.63,
-               293.66, 349.23, 440.00, 523.25, 587.33, 523.25, 440.00, 349.23],
-      bass:   [130.81, 0, 130.81, 0, 164.81, 0, 196.00, 0,
-               146.83, 0, 146.83, 0, 174.61, 0, 196.00, 0],
-      wave: "triangle",
-      vol: 0.085
-    },
-    // 2. Offline Setup: Soft Magical Ambient Chimes
-    setup: {
-      intervalMs: 520,
-      melody: [392.00, 0, 493.88, 587.33, 659.25, 0, 587.33, 493.88,
-               349.23, 0, 440.00, 523.25, 587.33, 0, 523.25, 440.00],
-      bass:   [196.00, 0, 0, 0, 164.81, 0, 0, 0,
-               174.61, 0, 0, 0, 146.83, 0, 0, 0],
-      wave: "sine",
-      vol: 0.075
-    },
-    // 3. Game Board: Royal Adventure March
-    board: {
-      intervalMs: 360,
-      melody: [329.63, 392.00, 440.00, 523.25, 493.88, 392.00, 329.63, 293.66,
-               349.23, 440.00, 523.25, 587.33, 523.25, 493.88, 440.00, 392.00],
-      bass:   [164.81, 0, 196.00, 0, 130.81, 0, 196.00, 0,
-               174.61, 0, 220.00, 0, 196.00, 0, 146.83, 0],
-      wave: "triangle",
-      vol: 0.065
-    }
-  };
+  function startMusicChannel(channel) {
+    const normalized = CHANNELS[channel] ? channel : "lobby";
+    pendingChannel = normalized;
 
-  function stopMusicLoop() {
-    if (bgmTimer) {
-      clearInterval(bgmTimer);
-      bgmTimer = null;
+    if (activeChannel === normalized && musicLoopTimer !== null) {
+      updateBusGainsSmooth(0.35);
+      return;
     }
+
+    clearMusicTimer();
+    activeChannel = normalized;
+    noteIndex = 0;
+
+    if (!settings.musicEnabled || settings.masterVolume <= 0 || document.hidden) {
+      stopMusicImmediate();
+      activeChannel = normalized;
+      return;
+    }
+
+    const ctx = ensureAudioContext();
+    if (!ctx || ctx.state !== "running") {
+      return;
+    }
+
+    const spec = CHANNELS[normalized] || CHANNELS.lobby;
+    updateBusGainsSmooth(0.45);
+    playSweetNoteStep(normalized);
+
+    musicLoopTimer = setInterval(() => {
+      playSweetNoteStep(normalized);
+    }, spec.stepMs);
   }
 
-  function startMusicLoop(sceneName) {
-    const cfg = BGM_SCENES[sceneName];
-    if (!cfg) return;
-    if (currentScene === sceneName && bgmTimer) return;
+  function stopMusicImmediate() {
+    clearMusicTimer();
+    if (audioCtx && musicBusGain) {
+      try {
+        const now = audioCtx.currentTime;
+        musicBusGain.gain.cancelScheduledValues(now);
+        musicBusGain.gain.setValueAtTime(Math.max(0.0001, musicBusGain.gain.value), now);
+        musicBusGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+      } catch (_) {}
+    }
+    document.querySelectorAll("audio").forEach((el) => {
+      if (el.dataset && el.dataset.voiceTrack === "true") return;
+      try {
+        el.pause();
+        if (el.loop) el.currentTime = 0;
+      } catch (_) {}
+    });
+    activeChannel = null;
+  }
 
-    stopMusicLoop();
-    currentScene = sceneName;
-    stepIndex = 0;
+  function unlockAudio() {
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
 
-    const tick = () => {
-      if (settings.musicEnabled && settings.musicVolume > 0 && ctx && ctx.state === "running") {
-        const idx = stepIndex % cfg.melody.length;
-        const mFreq = cfg.melody[idx];
-        const bFreq = cfg.bass[idx];
-        if (mFreq > 0) playBgmNote(mFreq, cfg.wave, (cfg.intervalMs / 1000) * 1.35, cfg.vol);
-        if (bFreq > 0) playBgmNote(bFreq, "sine", (cfg.intervalMs / 1000) * 1.9, cfg.vol * 0.95);
-        stepIndex++;
+    const resumeAndStart = () => {
+      isUnlocked = true;
+      if (sfxBusGain) sfxBusGain.gain.value = getEffectiveSfxGain();
+      if (settings.musicEnabled && settings.masterVolume > 0 && !document.hidden) {
+        const targetCh = pendingChannel || activeChannel || "lobby";
+        activeChannel = null;
+        startMusicChannel(targetCh);
       }
     };
 
-    bgmTimer = setInterval(tick, cfg.intervalMs);
-  }
-
-  // Unlock AudioContext on first user touch anywhere on Android
-  function unlockOnGesture() {
-    ensureCtx();
-    if (currentScene !== "none" && !bgmTimer) {
-      const target = currentScene;
-      currentScene = "none";
-      startMusicLoop(target);
+    if (ctx.state === "suspended" || ctx.state === "interrupted") {
+      ctx.resume().then(resumeAndStart).catch(() => {});
+    } else {
+      resumeAndStart();
     }
   }
 
-  document.addEventListener("pointerdown", unlockOnGesture, { passive: true });
-  document.addEventListener("touchstart", unlockOnGesture, { passive: true });
+  function playTone(freqStart, freqEnd, durationSec, type = "sine", peakGain = 0.25, delaySec = 0) {
+    if (!settings.sfxEnabled || settings.masterVolume <= 0 || document.hidden) return;
+    const ctx = ensureAudioContext();
+    if (!ctx || !sfxBusGain) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
 
-  return {
-    // Music Scene Controllers
-    playLobbyMusic() { startMusicLoop("lobby"); },
-    playSetupMusic() { startMusicLoop("setup"); },
-    playBoardMusic() { startMusicLoop("board"); },
-    stopMusic() {
-      stopMusicLoop();
-      currentScene = "none";
+    const startAt = ctx.currentTime + delaySec;
+    const stopAt = startAt + Math.max(0.03, durationSec);
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, freqStart), startAt);
+    if (freqEnd && freqEnd !== freqStart) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), stopAt);
+    }
+
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGain), startAt + Math.min(0.02, durationSec * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+
+    osc.connect(gain);
+    gain.connect(sfxBusGain);
+
+    osc.start(startAt);
+    osc.stop(stopAt + 0.02);
+  }
+
+  function playNoiseBurst(durationSec, peakGain = 0.16, filterFreq = 1400, delaySec = 0) {
+    if (!settings.sfxEnabled || settings.masterVolume <= 0 || document.hidden) return;
+    const ctx = ensureAudioContext();
+    if (!ctx || !sfxBusGain) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(filterFreq, ctx.currentTime + delaySec);
+
+    const gain = ctx.createGain();
+    const startAt = ctx.currentTime + delaySec;
+    gain.gain.setValueAtTime(Math.max(0.001, peakGain), startAt);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durationSec);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(sfxBusGain);
+
+    src.start(startAt);
+    src.stop(startAt + durationSec + 0.02);
+  }
+
+  const SFX = {
+    diceRoll() {
+      playNoiseBurst(0.18, 0.14, 1600, 0);
+      playTone(210, 420, 0.08, "triangle", 0.16, 0.0);
+      playTone(260, 510, 0.08, "triangle", 0.16, 0.07);
+      playTone(310, 580, 0.09, "triangle", 0.18, 0.14);
     },
-
-    // Premium UI Button Click Sound
+    diceResult() {
+      playTone(523.25, 659.25, 0.11, "triangle", 0.22, 0);
+      playTone(659.25, 783.99, 0.14, "sine", 0.24, 0.08);
+    },
+    tokenMove() {
+      playTone(340, 520, 0.09, "sine", 0.2, 0);
+    },
+    tokenCut() {
+      playNoiseBurst(0.14, 0.24, 900, 0);
+      playTone(460, 120, 0.22, "sawtooth", 0.22, 0.02);
+    },
+    tokenHome() {
+      playTone(523.25, 523.25, 0.11, "triangle", 0.22, 0);
+      playTone(659.25, 659.25, 0.11, "triangle", 0.22, 0.09);
+      playTone(783.99, 1046.5, 0.22, "sine", 0.26, 0.18);
+    },
+    winCelebration() {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((n, i) => {
+        playTone(n, n * 1.02, 0.22, "triangle", 0.26, i * 0.12);
+      });
+    },
     click() {
-      playSfxTone(780, "sine", 0.055, 0.16, 0, 1080);
+      playTone(680, 540, 0.045, "sine", 0.16, 0);
     },
-
-    // Match Start Fanfare
-    start() {
-      [392.0, 523.25, 659.25, 783.99].forEach((f, i) => playSfxTone(f, "triangle", 0.16, 0.22, i * 0.08));
+    popupOpen() {
+      playTone(420, 620, 0.08, "sine", 0.15, 0);
     },
-
-    // Realistic Multi-Tap Dice Tumbling Sound
-    roll() {
-      const clatter = [290, 380, 320, 440, 360, 520];
-      clatter.forEach((f, i) => playSfxTone(f, "triangle", 0.055, 0.18, i * 0.048, f * 0.85));
+    popupClose() {
+      playTone(540, 340, 0.08, "sine", 0.14, 0);
     },
-
-    // Soft Pawn Movement Hop Sound
-    hop() {
-      playSfxTone(520, "sine", 0.065, 0.16, 0, 680);
+    loginSuccess() {
+      playTone(440, 554.37, 0.12, "triangle", 0.2, 0);
+      playTone(554.37, 659.25, 0.16, "sine", 0.22, 0.1);
     },
-
-    // Pawn Out of Home Spawn Sound
-    spawn() {
-      playSfxTone(440, "triangle", 0.12, 0.2, 0);
-      playSfxTone(660, "triangle", 0.18, 0.22, 0.08);
+    rewardClaim() {
+      playTone(587.33, 880, 0.14, "triangle", 0.24, 0);
+      playTone(880, 1174.66, 0.22, "sine", 0.25, 0.11);
     },
+    roomJoin() {
+      playTone(392.0, 523.25, 0.1, "triangle", 0.18, 0);
+      playTone(523.25, 659.25, 0.14, "sine", 0.2, 0.08);
+    }
+  };
 
-    // Safe Star Chime
-    star() {
-      [880.0, 1174.66, 1396.91, 1760.0].forEach((f, i) => playSfxTone(f, "sine", 0.22, 0.2, i * 0.055));
-    },
+  ["pointerdown", "touchstart", "click", "keydown"].forEach((evName) => {
+    document.addEventListener(evName, unlockAudio, { passive: true });
+  });
 
-    // Special Pawn Capture Blast + Return Slide
-    capture() {
-      playSfxTone(420, "sawtooth", 0.14, 0.28, 0, 140);
-      playSfxTone(880, "sine", 0.45, 0.24, 0.1, 190);
-      playSfxTone(220, "triangle", 0.35, 0.22, 0.18, 95);
-    },
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopMusicImmediate();
+    } else if (settings.musicEnabled && settings.masterVolume > 0 && isUnlocked) {
+      const targetCh = pendingChannel || "lobby";
+      activeChannel = null;
+      startMusicChannel(targetCh);
+    }
+  });
 
-    // Pawn Paka (Reached Goal)
-    home() {
-      [587.33, 739.99, 880.0, 1174.66, 1479.98].forEach((f, i) => playSfxTone(f, "triangle", 0.22, 0.25, i * 0.07));
-    },
+  window.addEventListener("pagehide", stopMusicImmediate);
 
-    // Royal Victory Fanfare
-    win() {
-      const notes = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1318.5];
-      notes.forEach((f, i) => playSfxTone(f, "triangle", 0.3, 0.28, i * 0.11));
-    },
+  window.addEventListener("ludo-profile-updated", () => {
+    settings = loadSettings();
+    updateBusGainsSmooth(0.25);
+  });
 
-    // Settings API for Music & SFX Modal
+  window.LudoSound = {
+    __isMasterEngine: true,
+    unlockAudio,
     getSettings() {
       return { ...settings };
     },
-    setMusicEnabled(val) {
-      settings.musicEnabled = Boolean(val);
-      saveSettings();
+    setMusicEnabled(enabled) {
+      settings.musicEnabled = Boolean(enabled);
+      persistSettings();
       if (!settings.musicEnabled) {
-        stopMusicLoop();
-      } else if (currentScene !== "none") {
-        ensureCtx();
-        const sceneToResume = currentScene;
-        currentScene = "none";
-        startMusicLoop(sceneToResume);
+        stopMusicImmediate();
+      } else if (isUnlocked && !document.hidden) {
+        activeChannel = null;
+        startMusicChannel(pendingChannel || "lobby");
       }
     },
-    setSfxEnabled(val) {
-      settings.sfxEnabled = Boolean(val);
-      saveSettings();
+    setSfxEnabled(enabled) {
+      settings.sfxEnabled = Boolean(enabled);
+      persistSettings();
+      updateBusGainsSmooth(0.1);
     },
-    setMusicVolume(val) {
-      settings.musicVolume = Math.max(0, Math.min(1, Number(val)));
-      saveSettings();
+    setMusicVolume(vol) {
+      settings.musicVolume = clamp01(vol, settings.musicVolume);
+      persistSettings();
+      updateBusGainsSmooth(0.2);
     },
-    setSfxVolume(val) {
-      settings.sfxVolume = Math.max(0, Math.min(1, Number(val)));
-      saveSettings();
-    }
+    setSfxVolume(vol) {
+      settings.sfxVolume = clamp01(vol, settings.sfxVolume);
+      persistSettings();
+      updateBusGainsSmooth(0.1);
+    },
+    updateSettings(patch = {}) {
+      settings = {
+        ...settings,
+        ...(typeof patch.musicEnabled === "boolean" ? { musicEnabled: patch.musicEnabled } : {}),
+        ...(typeof patch.sfxEnabled === "boolean" ? { sfxEnabled: patch.sfxEnabled } : {}),
+        ...(patch.musicVolume !== undefined ? { musicVolume: clamp01(patch.musicVolume, settings.musicVolume) } : {}),
+        ...(patch.sfxVolume !== undefined ? { sfxVolume: clamp01(patch.sfxVolume, settings.sfxVolume) } : {}),
+        ...(patch.masterVolume !== undefined ? { masterVolume: clamp01(patch.masterVolume, settings.masterVolume) } : {}),
+        ...(patch.voiceVolume !== undefined ? { voiceVolume: clamp01(patch.voiceVolume, settings.voiceVolume) } : {}),
+        ...(typeof patch.micMuted === "boolean" ? { micMuted: patch.micMuted } : {})
+      };
+      persistSettings();
+      if (!settings.musicEnabled || settings.masterVolume <= 0) {
+        stopMusicImmediate();
+      } else if (isUnlocked && !document.hidden) {
+        if (!activeChannel) startMusicChannel(pendingChannel || "lobby");
+        else updateBusGainsSmooth(0.25);
+      }
+    },
+    playLoginMusic() {
+      startMusicChannel("login");
+    },
+    playLobbyMusic() {
+      startMusicChannel("lobby");
+    },
+    playRoomMusic() {
+      startMusicChannel("room");
+    },
+    playOfflineMusic() {
+      startMusicChannel("offline");
+    },
+    playBoardMusic() {
+      startMusicChannel("match");
+    },
+    playSetupMusic() {
+      startMusicChannel("offline");
+    },
+    stopMusic() {
+      stopMusicImmediate();
+    },
+    stopAll() {
+      stopMusicImmediate();
+    },
+    diceRoll: SFX.diceRoll,
+    diceResult: SFX.diceResult,
+    tokenMove: SFX.tokenMove,
+    tokenCut: SFX.tokenCut,
+    tokenHome: SFX.tokenHome,
+    winCelebration: SFX.winCelebration,
+    click: SFX.click,
+    popupOpen: SFX.popupOpen,
+    popupClose: SFX.popupClose,
+    loginSuccess: SFX.loginSuccess,
+    rewardClaim: SFX.rewardClaim,
+    roomJoin: SFX.roomJoin,
+    move: SFX.tokenMove,
+    capture: SFX.tokenCut,
+    home: SFX.tokenHome,
+    win: SFX.winCelebration
   };
 })();
