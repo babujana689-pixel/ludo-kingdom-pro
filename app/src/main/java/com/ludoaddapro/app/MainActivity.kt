@@ -22,6 +22,7 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
@@ -45,6 +46,8 @@ class MainActivity : AppCompatActivity() {
     private var earnedInCurrentSession = false
     private var activeSessionUid: String = ""
     private var activeSessionId: String = ""
+    private var pendingShowUid: String? = null
+    private var pendingShowCustomData: String? = null
     private var pendingPermissionRequest: PermissionRequest? = null
 
     private val audioPermissionLauncher =
@@ -86,7 +89,17 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        MobileAds.initialize(this) {}
+        val requestConfig = RequestConfiguration.Builder()
+            .setTagForChildDirectedTreatment(
+                RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_UNSPECIFIED
+            )
+            .build()
+        MobileAds.setRequestConfiguration(requestConfig)
+
+        MobileAds.initialize(this) { initializationStatus ->
+            Log.d(TAG, "MobileAds initialized: ${initializationStatus.adapterStatusMap.keys}")
+            loadRewardedAd()
+        }
 
         webView = findViewById(R.id.webView)
         setupWebView()
@@ -155,6 +168,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 return true
             }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (isTrustedGameUrl(url)) {
+                    loadRewardedAd(activeSessionUid, activeSessionId)
+                }
+            }
         }
     }
 
@@ -186,14 +206,39 @@ class MainActivity : AppCompatActivity() {
         evalJs("window.onNativeRewardedAdError && window.onNativeRewardedAdError($safeMsg);")
     }
 
+    private fun clearPendingShow() {
+        pendingShowUid = null
+        pendingShowCustomData = null
+    }
+
     private fun resetSessionState() {
         earnedInCurrentSession = false
         activeSessionUid = ""
         activeSessionId = ""
+        clearPendingShow()
     }
 
     private fun loadRewardedAd(uid: String = "", customData: String = "") {
-        if (isLoadingAd || rewardedAd != null) return
+        if (uid.isNotBlank()) activeSessionUid = uid.trim()
+        if (customData.isNotBlank()) activeSessionId = customData.trim()
+
+        if (rewardedAd != null) {
+            applySsvOptions(rewardedAd!!, activeSessionUid, activeSessionId)
+            notifyWeb("onRewardedAdLoaded", JSONObject().put("ready", true))
+            val queuedUid = pendingShowUid
+            val queuedCustom = pendingShowCustomData
+            if (!queuedUid.isNullOrBlank() && !queuedCustom.isNullOrBlank()) {
+                clearPendingShow()
+                showRewardedAdInternal(queuedUid, queuedCustom)
+            }
+            return
+        }
+
+        if (isLoadingAd) {
+            emitNativeAdStatus("loading")
+            return
+        }
+
         isLoadingAd = true
         emitNativeAdStatus("loading")
 
@@ -206,23 +251,39 @@ class MainActivity : AppCompatActivity() {
                 override fun onAdLoaded(ad: RewardedAd) {
                     isLoadingAd = false
                     rewardedAd = ad
-                    applySsvOptions(ad, uid, customData)
+                    applySsvOptions(ad, activeSessionUid, activeSessionId)
+                    Log.d(TAG, "Test RewardedAd loaded successfully")
                     notifyWeb("onRewardedAdLoaded", JSONObject().put("ready", true))
+
+                    val queuedUid = pendingShowUid
+                    val queuedCustom = pendingShowCustomData
+                    if (!queuedUid.isNullOrBlank() && !queuedCustom.isNullOrBlank()) {
+                        clearPendingShow()
+                        showRewardedAdInternal(queuedUid, queuedCustom)
+                    }
                 }
 
                 override fun onAdFailedToLoad(adError: LoadAdError) {
                     isLoadingAd = false
                     rewardedAd = null
-                    val detailMsg = "Ad Not Available (Code ${adError.code}: ${adError.message})"
-                    Log.w(TAG, "Rewarded ad failed to load: code=${adError.code}, msg=${adError.message}")
+                    val queuedUid = pendingShowUid
+                    val queuedCustom = pendingShowCustomData
+                    clearPendingShow()
+
+                    val detailMsg = "Ad Not Available (Load Code ${adError.code}: ${adError.message})"
+                    Log.w(TAG, "Rewarded ad failed to load: code=${adError.code}, msg=${adError.message}, domain=${adError.domain}")
                     emitNativeAdError(detailMsg)
                     notifyWeb(
                         "onRewardedAdFailed",
                         JSONObject()
                             .put("reason", "load_failed")
                             .put("code", adError.code)
+                            .put("domain", adError.domain ?: "")
                             .put("message", detailMsg)
                     )
+                    if (queuedUid != null || queuedCustom != null) {
+                        resetSessionState()
+                    }
                 }
             }
         )
@@ -263,23 +324,14 @@ class MainActivity : AppCompatActivity() {
 
             val currentAd = rewardedAd
             if (currentAd == null) {
-                resetSessionState()
-                val loadingMsg = if (isLoadingAd) {
-                    "Ad Not Available (Ad Still Loading)"
-                } else {
-                    "Ad Not Available (Ad Not Loaded)"
-                }
-                emitNativeAdError(loadingMsg)
-                notifyWeb(
-                    "onRewardedAdFailed",
-                    JSONObject()
-                        .put("reason", "not_ready")
-                        .put("message", loadingMsg)
-                )
+                pendingShowUid = cleanUid
+                pendingShowCustomData = cleanCustomData
+                emitNativeAdStatus("loading")
                 loadRewardedAd(cleanUid, cleanCustomData)
                 return@runOnUiThread
             }
 
+            clearPendingShow()
             applySsvOptions(currentAd, cleanUid, cleanCustomData)
 
             currentAd.fullScreenContentCallback = object : FullScreenContentCallback() {
