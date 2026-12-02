@@ -12,6 +12,8 @@ const MILESTONE_10_ADS = 10;
 const MILESTONE_10_GOLD = 1500;
 const MILESTONE_20_GOLD = 3000;
 const MILESTONE_20_DIAMONDS = 50;
+const AD_UI_TIMEOUT_MS = 16000;
+const MAX_AUTO_RETRIES = 1;
 
 let latestAdsState = {
   dayKey: "",
@@ -22,6 +24,15 @@ let latestAdsState = {
 let activeSession = null; // { uid, sessionId, earnedBySdk, startedAt }
 let isShowingAdLock = false;
 let currentAdUiPhase = "idle"; // idle | loading | showing | completed | failed | unavailable
+let adLoadingTimerId = null;
+let autoRetryCount = 0;
+
+function clearAdLoadingTimer() {
+  if (adLoadingTimerId !== null) {
+    clearTimeout(adLoadingTimerId);
+    adLoadingTimerId = null;
+  }
+}
 
 function isTrustedGameHost() {
   try {
@@ -33,9 +44,28 @@ function isTrustedGameHost() {
 }
 
 function resetAdLockAndSession(phase = "idle") {
+  clearAdLoadingTimer();
   activeSession = null;
   isShowingAdLock = false;
   currentAdUiPhase = phase;
+}
+
+function armAdLoadingTimer(uid, sessionId) {
+  clearAdLoadingTimer();
+  adLoadingTimerId = setTimeout(() => {
+    if (!isShowingAdLock) return;
+    if (autoRetryCount < MAX_AUTO_RETRIES && isTrustedGameHost() && typeof window.LudoAdBridge?.preloadRewardedAd === "function") {
+      autoRetryCount += 1;
+      try {
+        window.LudoAdBridge.preloadRewardedAd(uid, sessionId);
+      } catch (_) {}
+      armAdLoadingTimer(uid, sessionId);
+      return;
+    }
+    autoRetryCount = 0;
+    resetAdLockAndSession("failed");
+    updateAdsCenterUiInPlace("Ad Not Available (Loading Timed Out)");
+  }, AD_UI_TIMEOUT_MS);
 }
 
 function resolveUid() {
@@ -314,7 +344,9 @@ export function startRewardedAdFlow() {
   };
   isShowingAdLock = true;
   currentAdUiPhase = "loading";
+  autoRetryCount = 0;
   updateAdsCenterUiInPlace("Ad Loading...");
+  armAdLoadingTimer(uid, sessionId);
 
   try {
     if (typeof bridge.preloadRewardedAd === "function") {
@@ -549,6 +581,8 @@ function bindAdsCenterButton() {
 // Native Android WebView bridge callbacks
 window.onRewardedAdLoaded = function () {
   if (!isTrustedGameHost()) return;
+  clearAdLoadingTimer();
+  autoRetryCount = 0;
   if (!isShowingAdLock && currentAdUiPhase === "loading") {
     currentAdUiPhase = "idle";
     updateAdsCenterUiInPlace();
@@ -575,9 +609,15 @@ window.onNativeRewardedAdStatus = function (status) {
     currentAdUiPhase = "loading";
     updateAdsCenterUiInPlace("Ad Loading...");
   } else if (status === "showing") {
+    clearAdLoadingTimer();
     isShowingAdLock = true;
     currentAdUiPhase = "showing";
     updateAdsCenterUiInPlace("Watch full ad to earn progress...");
+  } else if (status === "idle") {
+    if (!activeSession) {
+      resetAdLockAndSession("idle");
+      updateAdsCenterUiInPlace();
+    }
   }
 };
 
@@ -586,6 +626,7 @@ window.onNativeRewardedAdEarned = function () {
     resetAdLockAndSession("failed");
     return;
   }
+  clearAdLoadingTimer();
   activeSession.earnedBySdk = true;
   currentAdUiPhase = "completed";
   updateAdsCenterUiInPlace("Ad Completed! Verifying reward...");
