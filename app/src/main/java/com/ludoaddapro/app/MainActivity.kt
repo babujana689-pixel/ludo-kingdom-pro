@@ -213,13 +213,15 @@ class MainActivity : AppCompatActivity() {
                 override fun onAdFailedToLoad(adError: LoadAdError) {
                     isLoadingAd = false
                     rewardedAd = null
+                    val detailMsg = "Ad Not Available (Code ${adError.code}: ${adError.message})"
                     Log.w(TAG, "Rewarded ad failed to load: code=${adError.code}, msg=${adError.message}")
-                    emitNativeAdError("Ad Not Available")
+                    emitNativeAdError(detailMsg)
                     notifyWeb(
                         "onRewardedAdFailed",
                         JSONObject()
                             .put("reason", "load_failed")
-                            .put("message", "Ad Not Available")
+                            .put("code", adError.code)
+                            .put("message", detailMsg)
                     )
                 }
             }
@@ -243,7 +245,7 @@ class MainActivity : AppCompatActivity() {
             if (!isWebViewOnTrustedDomain()) {
                 Log.w(TAG, "Blocked showRewardedAd from untrusted origin: ${webView.url}")
                 resetSessionState()
-                emitNativeAdError("Ad Not Available")
+                emitNativeAdError("Ad Not Available (Untrusted Origin)")
                 return@runOnUiThread
             }
 
@@ -251,7 +253,7 @@ class MainActivity : AppCompatActivity() {
             val cleanCustomData = customData.trim()
             if (cleanUid.isEmpty() || cleanCustomData.isEmpty()) {
                 resetSessionState()
-                emitNativeAdError("Ad Not Available")
+                emitNativeAdError("Ad Not Available (Missing Session Data)")
                 return@runOnUiThread
             }
 
@@ -262,12 +264,17 @@ class MainActivity : AppCompatActivity() {
             val currentAd = rewardedAd
             if (currentAd == null) {
                 resetSessionState()
-                emitNativeAdError("Ad Not Available")
+                val loadingMsg = if (isLoadingAd) {
+                    "Ad Not Available (Ad Still Loading)"
+                } else {
+                    "Ad Not Available (Ad Not Loaded)"
+                }
+                emitNativeAdError(loadingMsg)
                 notifyWeb(
                     "onRewardedAdFailed",
                     JSONObject()
                         .put("reason", "not_ready")
-                        .put("message", "Ad Not Available")
+                        .put("message", loadingMsg)
                 )
                 loadRewardedAd(cleanUid, cleanCustomData)
                 return@runOnUiThread
@@ -292,13 +299,15 @@ class MainActivity : AppCompatActivity() {
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     rewardedAd = null
                     resetSessionState()
+                    val showMsg = "Ad Not Available (Show Code ${adError.code}: ${adError.message})"
                     Log.w(TAG, "Rewarded ad failed to show: code=${adError.code}, msg=${adError.message}")
-                    emitNativeAdError("Ad Not Available")
+                    emitNativeAdError(showMsg)
                     notifyWeb(
                         "onRewardedAdFailed",
                         JSONObject()
                             .put("reason", "show_failed")
-                            .put("message", "Ad Not Available")
+                            .put("code", adError.code)
+                            .put("message", showMsg)
                     )
                     loadRewardedAd()
                 }
@@ -355,7 +364,7 @@ class MainActivity : AppCompatActivity() {
             if (!isWebViewOnTrustedDomain()) {
                 runOnUiThread {
                     resetSessionState()
-                    emitNativeAdError("Ad Not Available")
+                    emitNativeAdError("Ad Not Available (Untrusted Origin)")
                 }
                 return
             }
