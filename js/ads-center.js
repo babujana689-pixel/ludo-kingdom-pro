@@ -301,7 +301,7 @@ export function startRewardedAdFlow() {
   const bridge = window.LudoAdBridge;
   if (!isTrustedGameHost() || !bridge || typeof bridge.showRewardedAd !== "function") {
     resetAdLockAndSession("unavailable");
-    updateAdsCenterUiInPlace("Ad Not Available");
+    updateAdsCenterUiInPlace("Ad Not Available (Bridge Unavailable)");
     return;
   }
 
@@ -321,9 +321,10 @@ export function startRewardedAdFlow() {
       bridge.preloadRewardedAd(uid, sessionId);
     }
     bridge.showRewardedAd(uid, sessionId);
-  } catch (_) {
+  } catch (err) {
     resetAdLockAndSession("failed");
-    updateAdsCenterUiInPlace("Ad Failed — Ad Not Available");
+    const errText = err?.message ? `Ad Not Available (${err.message})` : "Ad Not Available";
+    updateAdsCenterUiInPlace(errText);
   }
 }
 
@@ -546,6 +547,24 @@ function bindAdsCenterButton() {
 }
 
 // Native Android WebView bridge callbacks
+window.onRewardedAdLoaded = function () {
+  if (!isTrustedGameHost()) return;
+  if (!isShowingAdLock && currentAdUiPhase === "loading") {
+    currentAdUiPhase = "idle";
+    updateAdsCenterUiInPlace();
+  }
+};
+
+window.onRewardedAdFailed = function (payload) {
+  if (!isTrustedGameHost()) return;
+  resetAdLockAndSession("failed");
+  preloadRewardedAdSafely(resolveUid(), "");
+  const msg = (payload && typeof payload === "object" && payload.message)
+    ? String(payload.message)
+    : "Ad Not Available";
+  updateAdsCenterUiInPlace(msg);
+};
+
 window.onNativeRewardedAdStatus = function (status) {
   if (!isTrustedGameHost()) {
     resetAdLockAndSession("unavailable");
@@ -602,10 +621,13 @@ window.onNativeRewardedAdClosed = async function (earnedReward) {
   }
 };
 
-window.onNativeRewardedAdError = function () {
+window.onNativeRewardedAdError = function (errMsg) {
   resetAdLockAndSession("failed");
   preloadRewardedAdSafely(resolveUid(), "");
-  updateAdsCenterUiInPlace("Ad Not Available");
+  const finalMsg = typeof errMsg === "string" && errMsg.trim()
+    ? errMsg.trim()
+    : "Ad Not Available";
+  updateAdsCenterUiInPlace(finalMsg);
 };
 
 window.LudoAdsCenter = {
