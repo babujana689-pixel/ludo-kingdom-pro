@@ -45,6 +45,20 @@ function resolveUid() {
   return "";
 }
 
+export function preloadRewardedAdSafely(uidOverride = "", customData = "") {
+  try {
+    const bridge = window.LudoAdBridge;
+    if (!isTrustedGameHost() || !bridge || typeof bridge.preloadRewardedAd !== "function") {
+      return false;
+    }
+    const uid = String(uidOverride || resolveUid() || "").trim();
+    bridge.preloadRewardedAd(uid, customData);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function getServerNowMs() {
   const offset = Number(window.__LUDO_SERVER_TIME_OFFSET_MS__ || 0);
   return Date.now() + (Number.isFinite(offset) ? offset : 0);
@@ -134,6 +148,7 @@ export async function refreshAdsProgressFromFirebase(uidOverride = "") {
     const gemsVal = Math.max(0, Math.floor(Number(data.wallet?.gems ?? data.gems ?? data.diamonds ?? window.currentRoyalProfile?.gems ?? 0) || 0));
     syncWalletDomAndEvent(uid, coinsVal, gemsVal);
 
+    preloadRewardedAdSafely(uid, "");
     return latestAdsState;
   } catch (_) {
     return latestAdsState;
@@ -168,6 +183,8 @@ function getPhaseBadgeText(limitReached) {
 }
 
 export function buildAdsCenterHtml(state = latestAdsState, customStatusMsg = "") {
+  preloadRewardedAdSafely(resolveUid(), "");
+
   const todayKey = getCurrentDayKey();
   const sameDay = state.dayKey === todayKey;
   const count = sameDay ? Math.min(TARGET_ADS, Math.max(0, Number(state.completedAds) || 0)) : 0;
@@ -263,13 +280,8 @@ function updateAdsCenterUiInPlace(statusMsg = "") {
 }
 
 export function startRewardedAdFlow() {
-  const uid = resolveUid();
+  const uid = resolveUid() || "guest_user";
   const statusEl = document.getElementById("reward-status-text");
-
-  if (!uid) {
-    if (statusEl) statusEl.textContent = "Please sign in first to earn ad rewards.";
-    return;
-  }
 
   if (isShowingAdLock) {
     if (statusEl) statusEl.textContent = "Ad Loading... Please wait.";
@@ -305,6 +317,9 @@ export function startRewardedAdFlow() {
   updateAdsCenterUiInPlace("Ad Loading...");
 
   try {
+    if (typeof bridge.preloadRewardedAd === "function") {
+      bridge.preloadRewardedAd(uid, sessionId);
+    }
     bridge.showRewardedAd(uid, sessionId);
   } catch (_) {
     resetAdLockAndSession("failed");
@@ -318,7 +333,6 @@ async function verifyAndSaveAdRewardInFirebase(session) {
     return { ok: false, error: "Reward not earned." };
   }
 
-  // Optional Server-Side Verification Endpoint hook (Cloudflare Worker / Backend)
   if (typeof window.__LUDO_AD_REWARD_VERIFY_ENDPOINT__ === "string" && window.__LUDO_AD_REWARD_VERIFY_ENDPOINT__.trim()) {
     try {
       const idToken = auth?.currentUser?.getIdToken ? await auth.currentUser.getIdToken() : "";
@@ -568,6 +582,7 @@ window.onNativeRewardedAdClosed = async function (earnedReward) {
   );
 
   resetAdLockAndSession(verifiedComplete ? "completed" : "failed");
+  preloadRewardedAdSafely(resolveUid(), "");
 
   if (!verifiedComplete) {
     updateAdsCenterUiInPlace("Ad Closed Without Reward — no Gold or Diamond added.");
@@ -589,6 +604,7 @@ window.onNativeRewardedAdClosed = async function (earnedReward) {
 
 window.onNativeRewardedAdError = function () {
   resetAdLockAndSession("failed");
+  preloadRewardedAdSafely(resolveUid(), "");
   updateAdsCenterUiInPlace("Ad Not Available");
 };
 
@@ -596,10 +612,12 @@ window.LudoAdsCenter = {
   buildAdsCenterHtml,
   refreshAdsProgressFromFirebase,
   startRewardedAdFlow,
-  bindAdsCenterButton
+  bindAdsCenterButton,
+  preloadRewardedAdSafely
 };
 
 window.addEventListener("ludo-profile-updated", () => {
+  preloadRewardedAdSafely(resolveUid(), "");
   refreshAdsProgressFromFirebase().then(() => {
     if (document.getElementById("royal-ads-center-panel")) {
       updateAdsCenterUiInPlace();
