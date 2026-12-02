@@ -53,7 +53,7 @@ function resetAdLockAndSession(phase = "idle") {
 function armAdLoadingTimer(uid, sessionId) {
   clearAdLoadingTimer();
   adLoadingTimerId = setTimeout(() => {
-    if (!isShowingAdLock) return;
+    if (!isShowingAdLock || currentAdUiPhase !== "loading") return;
     if (autoRetryCount < MAX_AUTO_RETRIES && isTrustedGameHost() && typeof window.LudoAdBridge?.preloadRewardedAd === "function") {
       autoRetryCount += 1;
       try {
@@ -366,6 +366,7 @@ async function verifyAndSaveAdRewardInFirebase(session) {
     return { ok: false, error: "Reward not earned." };
   }
 
+  // Note: Client-side Firebase transaction is a fallback; use dedicated backend AdMob SSV endpoint for production verification.
   if (typeof window.__LUDO_AD_REWARD_VERIFY_ENDPOINT__ === "string" && window.__LUDO_AD_REWARD_VERIFY_ENDPOINT__.trim()) {
     try {
       const idToken = auth?.currentUser?.getIdToken ? await auth.currentUser.getIdToken() : "";
@@ -591,6 +592,7 @@ window.onRewardedAdLoaded = function () {
 
 window.onRewardedAdFailed = function (payload) {
   if (!isTrustedGameHost()) return;
+  autoRetryCount = 0;
   resetAdLockAndSession("failed");
   preloadRewardedAdSafely(resolveUid(), "");
   const msg = (payload && typeof payload === "object" && payload.message)
@@ -610,11 +612,13 @@ window.onNativeRewardedAdStatus = function (status) {
     updateAdsCenterUiInPlace("Ad Loading...");
   } else if (status === "showing") {
     clearAdLoadingTimer();
+    autoRetryCount = 0;
     isShowingAdLock = true;
     currentAdUiPhase = "showing";
     updateAdsCenterUiInPlace("Watch full ad to earn progress...");
   } else if (status === "idle") {
     if (!activeSession) {
+      autoRetryCount = 0;
       resetAdLockAndSession("idle");
       updateAdsCenterUiInPlace();
     }
@@ -627,6 +631,7 @@ window.onNativeRewardedAdEarned = function () {
     return;
   }
   clearAdLoadingTimer();
+  autoRetryCount = 0;
   activeSession.earnedBySdk = true;
   currentAdUiPhase = "completed";
   updateAdsCenterUiInPlace("Ad Completed! Verifying reward...");
@@ -641,6 +646,7 @@ window.onNativeRewardedAdClosed = async function (earnedReward) {
     session.earnedBySdk === true
   );
 
+  autoRetryCount = 0;
   resetAdLockAndSession(verifiedComplete ? "completed" : "failed");
   preloadRewardedAdSafely(resolveUid(), "");
 
@@ -663,6 +669,7 @@ window.onNativeRewardedAdClosed = async function (earnedReward) {
 };
 
 window.onNativeRewardedAdError = function (errMsg) {
+  autoRetryCount = 0;
   resetAdLockAndSession("failed");
   preloadRewardedAdSafely(resolveUid(), "");
   const finalMsg = typeof errMsg === "string" && errMsg.trim()
