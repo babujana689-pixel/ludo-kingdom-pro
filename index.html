@@ -37,7 +37,7 @@
       padding: 18px;
       pointer-events: auto;
     }
-    .auth-gate-overlay.hidden { display: none !important; }
+    .auth-gate-overlay.hidden { display: none !important; pointer-events: none !important; }
     .auth-card {
       width: 100%;
       max-width: 390px;
@@ -193,7 +193,16 @@
       white-space: nowrap;
     }
 
-    .modal-overlay { background: rgba(4, 7, 18, 0.84); backdrop-filter: blur(10px); padding: 12px; z-index: 9000; }
+    .modal-overlay {
+      background: rgba(4, 7, 18, 0.84);
+      backdrop-filter: blur(10px);
+      padding: 12px;
+      z-index: 9000;
+    }
+    .modal-overlay.hidden {
+      display: none !important;
+      pointer-events: none !important;
+    }
     .modal-card {
       background: linear-gradient(165deg, #101b39 0%, #090f24 100%) !important;
       border: 1.5px solid var(--gold-rich) !important;
@@ -203,6 +212,7 @@
       padding: 16px !important;
       max-height: 88vh;
       overflow-y: auto;
+      pointer-events: auto;
     }
     .modal-header { border-bottom: 1px solid rgba(250, 204, 21, 0.25); padding-bottom: 10px; margin-bottom: 12px; }
     .modal-header h2 { color: var(--gold-primary) !important; font-size: 1.05rem; font-weight: 800; }
@@ -213,6 +223,7 @@
       border-radius: 10px;
       width: 32px;
       height: 32px;
+      cursor: pointer;
     }
     .royal-section-title { font-size: 0.74rem; font-weight: 800; text-transform: uppercase; color: var(--gold-primary); margin-bottom: 8px; }
     .quick-modes-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
@@ -837,6 +848,7 @@
     }
     .pr-error-banner.hidden {
       display: none !important;
+      pointer-events: none !important;
     }
     .pr-invite-list { display: flex; flex-direction: column; gap: 8px; max-height: 290px; overflow-y: auto; }
     .pr-invite-row {
@@ -1325,7 +1337,7 @@
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.75), 0 0 14px rgba(56, 189, 248, 0.25);
       white-space: nowrap;
     }
-    .legacy-hidden { display: none !important; }
+    .legacy-hidden { display: none !important; pointer-events: none !important; }
 
     #game-hud #hud-red,
     #game-hud #hud-blue {
@@ -1529,7 +1541,7 @@
     </div>
   </div>
 
-  <div id="modal-overlay" class="modal-overlay hidden">
+  <div id="modal-overlay" class="modal-overlay hidden" style="display: none; pointer-events: none;">
     <div class="modal-card">
       <div class="modal-header">
         <h2 id="modal-title">Modal Title</h2>
@@ -1570,6 +1582,7 @@
           if (overlay) {
             overlay.classList.add("hidden");
             overlay.style.display = "none";
+            overlay.style.pointerEvents = "none";
           }
         });
       }
@@ -1633,10 +1646,16 @@
     import { openSkinShop } from "./js/skin-shop.js";
     import { getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import { getDatabase, ref, onValue, get, set, push, update, remove, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-    import "./js/text-chat.js";
-    import "./js/voice-chat.js";
-    import "./js/gold-match-system.js";
-    import "./js/public-voice-lounge.js";
+
+    const optionalModules = [
+      "./js/text-chat.js",
+      "./js/voice-chat.js",
+      "./js/gold-match-system.js",
+      "./js/public-voice-lounge.js"
+    ];
+    optionalModules.forEach((modPath) => {
+      import(modPath).catch(() => {});
+    });
 
     const authOverlay = document.getElementById("auth-gate-overlay");
     const statusMsg = document.getElementById("auth-status-msg");
@@ -1681,8 +1700,22 @@
       if (authOverlay) {
         authOverlay.classList.add("hidden");
         authOverlay.style.display = "none";
+        authOverlay.style.pointerEvents = "none";
       }
     }
+
+    function closeModalSafely() {
+      if (typeof window.closeRoyalModal === "function") {
+        window.closeRoyalModal();
+      }
+      if (modalOverlay) {
+        modalOverlay.classList.add("hidden");
+        modalOverlay.style.display = "none";
+        modalOverlay.style.pointerEvents = "none";
+      }
+    }
+
+    window.closeRoyalModalOverlay = closeModalSafely;
 
     function getCurrentUidSafe() {
       if (auth?.currentUser?.uid) return String(auth.currentUser.uid).trim();
@@ -1708,6 +1741,7 @@
       if (modalOverlay) {
         modalOverlay.classList.remove("hidden");
         modalOverlay.style.display = "flex";
+        modalOverlay.style.pointerEvents = "auto";
       }
       window.LudoAdsCenter?.bindAdsCenterButton?.();
     }
@@ -2219,10 +2253,21 @@
       }
     });
 
-    document.getElementById("btn-close-modal")?.addEventListener("click", () => {
-      if (modalOverlay) {
-        modalOverlay.classList.add("hidden");
-        modalOverlay.style.display = "none";
+    document.getElementById("btn-close-modal")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeModalSafely();
+    });
+
+    modalOverlay?.addEventListener("click", (e) => {
+      if (e.target === modalOverlay) {
+        closeModalSafely();
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeModalSafely();
       }
     });
 
