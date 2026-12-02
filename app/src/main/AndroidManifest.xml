@@ -8,7 +8,9 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@drawable/ic_ludo_logo"
         android:label="LUDO ADDA PRO"
+        android:roundIcon="@drawable/ic_ludo_logo"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar"
         android:usesCleartextTraffic="false">
