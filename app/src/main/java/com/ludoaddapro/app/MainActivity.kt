@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -35,12 +37,14 @@ class MainActivity : AppCompatActivity() {
         private const val TRUSTED_ORIGIN = "https://babujana689-pixel.github.io"
         private const val TRUSTED_GAME_URL = "https://babujana689-pixel.github.io/ludo-kingdom-pro/"
         private const val TRUSTED_PATH_PREFIX = "/ludo-kingdom-pro"
+        private const val AD_LOAD_TIMEOUT_MS = 15000L
 
         // Official Google AdMob Rewarded Test Ad Unit ID (Test Ads Only)
         private const val REWARDED_TEST_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
     }
 
     private lateinit var webView: WebView
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var rewardedAd: RewardedAd? = null
     private var isLoadingAd = false
     private var earnedInCurrentSession = false
@@ -49,6 +53,29 @@ class MainActivity : AppCompatActivity() {
     private var pendingShowUid: String? = null
     private var pendingShowCustomData: String? = null
     private var pendingPermissionRequest: PermissionRequest? = null
+
+    private val adLoadTimeoutRunnable = Runnable {
+        if (isLoadingAd && rewardedAd == null) {
+            Log.w(TAG, "Rewarded ad load timed out after ${AD_LOAD_TIMEOUT_MS}ms")
+            isLoadingAd = false
+            val hadPendingShow = pendingShowUid != null || pendingShowCustomData != null
+            clearPendingShow()
+            if (hadPendingShow) {
+                resetSessionState()
+                val timeoutMsg = "Ad Not Available (Load Timeout)"
+                emitNativeAdError(timeoutMsg)
+                notifyWeb(
+                    "onRewardedAdFailed",
+                    JSONObject()
+                        .put("reason", "load_timeout")
+                        .put("code", -1)
+                        .put("message", timeoutMsg)
+                )
+            } else {
+                emitNativeAdStatus("idle")
+            }
+        }
+    }
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -223,6 +250,7 @@ class MainActivity : AppCompatActivity() {
         if (customData.isNotBlank()) activeSessionId = customData.trim()
 
         if (rewardedAd != null) {
+            mainHandler.removeCallbacks(adLoadTimeoutRunnable)
             applySsvOptions(rewardedAd!!, activeSessionUid, activeSessionId)
             notifyWeb("onRewardedAdLoaded", JSONObject().put("ready", true))
             val queuedUid = pendingShowUid
@@ -241,6 +269,8 @@ class MainActivity : AppCompatActivity() {
 
         isLoadingAd = true
         emitNativeAdStatus("loading")
+        mainHandler.removeCallbacks(adLoadTimeoutRunnable)
+        mainHandler.postDelayed(adLoadTimeoutRunnable, AD_LOAD_TIMEOUT_MS)
 
         val adRequest = AdRequest.Builder().build()
         RewardedAd.load(
@@ -249,6 +279,7 @@ class MainActivity : AppCompatActivity() {
             adRequest,
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) {
+                    mainHandler.removeCallbacks(adLoadTimeoutRunnable)
                     isLoadingAd = false
                     rewardedAd = ad
                     applySsvOptions(ad, activeSessionUid, activeSessionId)
@@ -264,6 +295,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onAdFailedToLoad(adError: LoadAdError) {
+                    mainHandler.removeCallbacks(adLoadTimeoutRunnable)
                     isLoadingAd = false
                     rewardedAd = null
                     val queuedUid = pendingShowUid
@@ -435,6 +467,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(adLoadTimeoutRunnable)
         pendingPermissionRequest?.deny()
         pendingPermissionRequest = null
         resetSessionState()
